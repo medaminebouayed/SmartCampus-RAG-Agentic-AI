@@ -1,0 +1,223 @@
+# Zero-trust réseau : tout est interdit par défaut, puis autorisation minimale.
+# Le traffic interne est en plus protégé par l'en-tête X-Internal-Token.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: smartcampus
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# DNS obligatoire pour la résolution des noms de services et des sites scrapés.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: smartcampus
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# Ingress public via le contrôleur Ingress nginx.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-public-ingress
+  namespace: smartcampus
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [frontend, core-backend, ai-agent-service]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - { protocol: TCP, port: 3000 }
+        - { protocol: TCP, port: 8000 }
+        - { protocol: TCP, port: 8001 }
+---
+# Le frontend n'appelle que le core-backend.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-to-core
+  namespace: smartcampus
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: core-backend
+      ports:
+        - { protocol: TCP, port: 8000 }
+---
+# Les services applicatifs communiquent entre eux (portes 8000-8003).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backend-mesh
+  namespace: smartcampus
+spec:
+  podSelector:
+    matchLabels:
+      tier: backend
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              tier: backend
+        - podSelector:
+            matchLabels:
+              app: ingestion
+        - podSelector:
+            matchLabels:
+              app: frontend
+      ports:
+        - { protocol: TCP, port: 8000 }
+        - { protocol: TCP, port: 8001 }
+        - { protocol: TCP, port: 8002 }
+        - { protocol: TCP, port: 8003 }
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              tier: backend
+      ports:
+        - { protocol: TCP, port: 8000 }
+        - { protocol: TCP, port: 8001 }
+        - { protocol: TCP, port: 8002 }
+        - { protocol: TCP, port: 8003 }
+---
+# Accès à la couche stockage uniquement depuis les backend et le job d'ingestion.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-storage-access
+  namespace: smartcampus
+spec:
+  podSelector:
+    matchLabels:
+      tier: storage
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              tier: backend
+        - podSelector:
+            matchLabels:
+              app: ingestion
+        - podSelector:
+            matchLabels:
+              app: frontend
+      ports:
+        - { protocol: TCP, port: 5432 }
+        - { protocol: TCP, port: 6379 }
+        - { protocol: TCP, port: 9000 }
+        - { protocol: TCP, port: 6333 }
+        - { protocol: TCP, port: 7687 }
+        - { protocol: TCP, port: 11434 }
+        - { protocol: TCP, port: 3310 }
+---
+# Egress applicatif vers le stockage + sortie Internet contrôlée.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backend-egress
+  namespace: smartcampus
+spec:
+  podSelector:
+    matchLabels:
+      tier: backend
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              tier: storage
+      ports:
+        - { protocol: TCP, port: 5432 }
+        - { protocol: TCP, port: 6379 }
+        - { protocol: TCP, port: 9000 }
+        - { protocol: TCP, port: 6333 }
+        - { protocol: TCP, port: 7687 }
+        - { protocol: TCP, port: 11434 }
+        - { protocol: TCP, port: 3310 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.169.254/32]  # bloque le metadata service cloud
+      ports:
+        - { protocol: TCP, port: 443 }   # HuggingFace (modèles)
+        - { protocol: TCP, port: 587 }   # SMTP (notifications)
+        - { protocol: TCP, port: 25 }
+---
+# Le crawler sort uniquement en HTTPS (scraping des 5 domaines officiels).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingestion-egress
+  namespace: smartcampus
+spec:
+  podSelector:
+    matchLabels:
+      app: ingestion
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              tier: backend
+      ports:
+        - { protocol: TCP, port: 8000 }
+        - { protocol: TCP, port: 8002 }
+    - to:
+        - podSelector:
+            matchLabels:
+              app: ollama
+      ports:
+        - { protocol: TCP, port: 11434 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.169.254/32]
+      ports:
+        - { protocol: TCP, port: 443 }
+---
+# ClamAV : téléchargement des signatures (freshclam) uniquement en HTTPS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-clamav-signatures
+  namespace: smartcampus
+spec:
+  podSelector:
+    matchLabels:
+      app: clamav
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.169.254/32]
+      ports:
+        - { protocol: TCP, port: 443 }

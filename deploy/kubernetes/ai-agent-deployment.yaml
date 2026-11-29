@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-agent-deployment
+  namespace: smartcampus
+  labels:
+    app: ai-agent-service
+    tier: backend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ai-agent-service
+  template:
+    metadata:
+      labels:
+        app: ai-agent-service
+        tier: backend
+    spec:
+      # Le cache HF (emptyDir) doit être writable par l'UID non-root de Whisper.
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1001
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: whisper-model-init
+          image: smartcampus-ai-agent-service:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.audio.init_model"]
+          envFrom:
+            - configMapRef: { name: smartcampus-config }
+            - secretRef: { name: smartcampus-secrets }
+          resources:
+            requests: { nvidia.com/gpu: "1" }
+            limits: { nvidia.com/gpu: "1" }
+          volumeMounts:
+            - name: hf-cache
+              mountPath: /home/appuser/.cache/huggingface
+      containers:
+        - name: ai-agent-service
+          image: smartcampus-ai-agent-service:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: smartcampus-config
+            - secretRef:
+                name: smartcampus-secrets
+          ports:
+            - containerPort: 8001
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "2000m"
+              memory: "3Gi"
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: hf-cache
+              mountPath: /home/appuser/.cache/huggingface
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8001
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8001
+            initialDelaySeconds: 15
+            periodSeconds: 10
+      volumes:
+        - name: hf-cache
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-agent-service
+  namespace: smartcampus
+spec:
+  ports:
+    - port: 8001
+      targetPort: 8001
+  selector:
+    app: ai-agent-service

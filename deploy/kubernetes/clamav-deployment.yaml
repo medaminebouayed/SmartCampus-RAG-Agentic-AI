@@ -1,0 +1,56 @@
+# Analyse antivirus réelle des téléversements (aucune simulation).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clamav-deployment
+  namespace: smartcampus
+  labels:
+    app: clamav
+    tier: storage
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clamav
+  template:
+    metadata:
+      labels:
+        app: clamav
+        tier: storage
+    spec:
+      containers:
+        - name: clamav
+          image: clamav/clamav@sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3310
+          volumeMounts:
+            - name: clamav-data
+              mountPath: /var/lib/clamav
+          resources:
+            requests: { cpu: "250m", memory: "1Gi" }
+            limits: { cpu: "1000m", memory: "2Gi" }
+          readinessProbe:
+            tcpSocket: { port: 3310 }
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket: { port: 3310 }
+            initialDelaySeconds: 60
+            periodSeconds: 30
+      volumes:
+        - name: clamav-data
+          persistentVolumeClaim:
+            claimName: clamav-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clamav
+  namespace: smartcampus
+spec:
+  ports:
+    - port: 3310
+      targetPort: 3310
+  selector:
+    app: clamav

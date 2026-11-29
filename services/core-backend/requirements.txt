@@ -1,0 +1,29 @@
+# Dépendances épinglées du core-backend (reproductibilité Docker/CI).
+# NB : passlib est volontairement absent — il casse avec bcrypt >= 4.1
+# (AttributeError: module 'bcrypt' has no attribute '__about__').
+fastapi==0.136.3
+uvicorn[standard]==0.44.0
+pydantic==2.12.5
+pydantic-settings==2.13.1
+sqlalchemy==2.0.49
+aiosqlite==0.22.1
+asyncpg==0.32.0
+psycopg2-binary==2.9.12
+alembic==1.19.1
+casbin==1.43.0
+cryptography==46.0.7
+PyJWT==2.13.0
+bcrypt==5.0.0
+python-multipart==0.0.32
+python-magic-bin==0.4.14; platform_system == "Windows"
+python-magic==0.4.27; platform_system != "Windows"
+httpx==0.28.1
+redis==5.2.1
+minio==7.2.20
+pypdf==5.4.0
+email-validator==2.3.0
+prometheus-client==0.26.0
+psutil==7.2.2
+pytest==9.1.1
+pytest-asyncio==1.5.0
+requests==2.33.1

@@ -1,0 +1,38 @@
+# LoRA & QLoRA Hyperparameters for Qwen 2.5 7B Instruct
+model:
+  base_model_name_or_path: "Qwen/Qwen2.5-7B-Instruct"
+  load_in_4bit: true
+  max_seq_length: 2048
+  dtype: "bfloat16"
+
+lora:
+  r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  bias: "none"
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+training:
+  output_dir: "./checkpoints/smartcampus-lora"
+  dataset_train_path: "./ml-fine-tuning/data/train.jsonl"
+  dataset_val_path: "./ml-fine-tuning/data/val.jsonl"
+  num_train_epochs: 3
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+  learning_rate: 0.0002
+  lr_scheduler_type: "cosine"
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  fp16: false
+  bf16: true
+  logging_steps: 10
+  save_strategy: "epoch"
+  evaluation_strategy: "epoch"
+  seed: 42

@@ -1,0 +1,19 @@
+# Dépendances exactement épinglées du service data-pipeline (Python 3.12).
+# Chaque version est fixée pour garantir des builds reproductibles.
+
+aiohttp==3.13.5            # crawl asynchrone, SSL vérifié par défaut
+beautifulsoup4==4.14.3     # parsing HTML et XML des sitemaps/ODT
+lxml==6.0.2                # backend XML de BeautifulSoup pour les sitemaps
+pypdf==5.9.0               # extraction PDF (texte + mise en page)
+python-docx==1.2.0         # extraction DOCX
+python-magic==0.4.27 ; sys_platform != "win32"  # MIME réel (libmagic système, Linux/macOS)
+python-magic-bin==0.4.14 ; sys_platform == "win32"  # MIME réel (libmagic embarqué, Windows)
+pydantic==2.12.5           # validation stricte des entités et payloads
+requests==2.33.1           # appels HTTP Ollama et publication interne
+
+# Tests unitaires hors-ligne
+pytest==9.1.1
+pytest-asyncio==1.5.0
+
+# Remarque : sur Windows, `python-magic-bin` embarque libmagic ; sur Linux,
+# le paquet système `libmagic1` fourni par apt suffit (voir Dockerfile).

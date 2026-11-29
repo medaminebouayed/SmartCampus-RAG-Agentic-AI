@@ -1,0 +1,26 @@
+{
+  "name": "smartcampus-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SmartCampus AI — Interface Next.js 15 / React 19 pour l'orientation IIT & ISB (visiteur, candidat, enseignant, responsable)",
+  "scripts": {
+    "dev": "next dev -H 0.0.0.0",
+    "build": "next build",
+    "start": "next start -H 0.0.0.0 -p 3000",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "next": "15.5.29",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "@types/react": "19.1.8",
+    "@types/react-dom": "19.1.6",
+    "typescript": "5.8.3"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  }
+}

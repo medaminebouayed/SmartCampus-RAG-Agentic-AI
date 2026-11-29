@@ -1,0 +1,29 @@
+# ============================================================
+# Dépendances du service de notifications — versions ÉPINGLÉES
+# ============================================================
+# Le pinage garantit que l'image Docker et les tests reproduisent
+# exactement le même comportement SMTP / Redis / Pydantic.
+
+# API HTTP asynchrone
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.0
+python-dotenv==1.0.1
+
+# Transport SMTP asynchrone (envoi OTP, confirmation, relances)
+aiosmtplib==3.0.2
+email-validator==2.2.0
+
+# Idempotence / dé-duplication des événements
+redis==5.2.1
+
+# Client HTTP vers le core-backend (job de relances)
+httpx==0.28.1
+
+# Métriques Prometheus (/metrics)
+prometheus-client==0.21.1
+
+# Tests hors-ligne (SMTP et Redis simulés, aucun réseau)
+pytest==8.3.4
+pytest-asyncio==0.25.2

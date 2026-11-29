@@ -1,0 +1,19 @@
+# Modelfile for SmartCampus AI Qwen 2.5
+FROM ./models/smartcampus-qwen-merged\smartcampus-qwen-q4_k_m.gguf
+
+# System Prompt
+SYSTEM """Tu es SmartCampus AI, assistant d'orientation universitaire d'excellence pour l'IIT (Institut International de Technologie) et l'ISB (International School of Business) à Sfax, Tunisie.
+Tu comprends le français, le dialecte tunisien et l'Arabizi. Tu fournis des réponses précises, bienveillantes, sourcées et adaptées au profil du candidat."""
+
+# Hyperparameters
+PARAMETER temperature 0.2
+PARAMETER top_p 0.9
+PARAMETER stop "<|im_end|>"
+PARAMETER stop "<|endoftext|>"
+
+TEMPLATE """<|im_start|>system
+{{ .System }}<|im_end|>
+<|im_start|>user
+{{ .Prompt }}<|im_end|>
+<|im_start|>assistant
+{{ .Response }}<|im_end|>"""

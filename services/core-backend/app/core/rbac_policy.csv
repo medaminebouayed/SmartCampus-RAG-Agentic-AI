@@ -1,0 +1,54 @@
+# Politique Casbin — conformité DOCX Tables 32/33/34 et contrat des rôles.
+# Format : p, role, motif_de_chemin, regex_methode
+# R = Responsable : périmètre global IIT et ISB (unique rôle élargi).
+p, R, /api/v1/*, (GET)|(POST)|(PUT)|(PATCH)|(DELETE)
+p, R, /api/v1/formations, GET
+p, R, /api/v1/preinscriptions, POST
+
+# V = Visiteur : session anonyme, OTP, conversation, préinscription, QCM, RDV propre.
+p, V, /api/v1/auth/visitor, POST
+p, V, /api/v1/auth/otp/*, POST
+p, V, /api/v1/auth/login, POST
+p, V, /api/v1/auth/refresh, POST
+p, V, /api/v1/auth/logout, POST
+p, V, /api/v1/conversations, (GET)|(POST)
+p, V, /api/v1/conversations/*, (GET)|(POST)|(PATCH)|(DELETE)
+p, V, /api/v1/qcm, POST
+p, V, /api/v1/qcm/*, (GET)|(POST)
+p, V, /api/v1/formations, GET
+p, V, /api/v1/preinscriptions, POST
+
+# C = Candidat : hérite du visiteur puis accède à son propre dossier.
+g, C, V
+p, C, /api/v1/candidates/me, (GET)|(PATCH)|(DELETE)
+p, C, /api/v1/candidates/me/*, GET
+p, C, /api/v1/candidates/me/export, GET
+p, C, /api/v1/candidates/me/rgpd, DELETE
+p, C, /api/v1/candidates/:id, GET
+p, C, /api/v1/candidates/*/assignment, GET
+p, C, /api/v1/recommendations/me, GET
+p, C, /api/v1/recommendations/*, (GET)|(POST)
+p, C, /api/v1/appointments/slots, GET
+p, C, /api/v1/appointments, POST
+p, C, /api/v1/appointments/me, GET
+p, C, /api/v1/appointments/*, (GET)|(PATCH)
+p, C, /api/v1/notifications, GET
+p, C, /api/v1/notifications/*, PATCH
+
+# E = Enseignant : dossiers affectés uniquement (contrôle fin dans les handlers).
+p, E, /api/v1/auth/me, GET
+p, E, /api/v1/auth/logout, POST
+p, E, /api/v1/candidates, GET
+p, E, /api/v1/candidates/*, (GET)|(POST)|(PATCH)
+p, E, /api/v1/candidates/:id, GET
+p, E, /api/v1/conversations/*, (GET)
+p, E, /api/v1/recommendations/*, (GET)|(PATCH)
+p, E, /api/v1/qcm/*, GET
+p, E, /api/v1/formations, GET
+p, E, /api/v1/appointments/slots, GET
+p, E, /api/v1/appointments, (GET)|(POST)
+p, E, /api/v1/appointments/*, (GET)|(PATCH)|(POST)
+p, E, /api/v1/appointments/teacher, GET
+p, E, /api/v1/notifications, GET
+p, E, /api/v1/notifications/*, PATCH
+p, E, /api/v1/stats/qcm, GET

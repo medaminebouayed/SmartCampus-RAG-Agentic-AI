@@ -1,0 +1,4 @@
+# Robots du frontend SmartCampus AI : toutes les pages publiques sont indexables.
+# Les espaces C / E / R sont protégés par l'API et non référencés ici.
+User-agent: *
+Allow: /

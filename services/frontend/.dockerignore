@@ -1,0 +1,18 @@
+# Fichiers exclus du contexte de build Docker de l'image frontend.
+# Les dépendances sont réinstallées dans l'étape « deps » du Dockerfile.
+node_modules
+.next
+out
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.DS_Store
+coverage
+README.md
+Dockerfile
+.dockerignore

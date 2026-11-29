@@ -1,0 +1,15 @@
+# Éléments exclus du contexte Docker : secrets, caches et fichiers de test.
+# Le .env racine contient des mots de passe : il ne doit jamais être copié.
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.venv/
+venv/
+tests/
+pytest.ini
+README.md

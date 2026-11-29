@@ -1,0 +1,74 @@
+# Service RAG avancé : Qdrant + BM25 + reranker + CRAG + Self-RAG + Neo4j.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-deployment
+  namespace: smartcampus
+  labels:
+    app: rag-service
+    tier: backend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: rag-service
+  template:
+    metadata:
+      labels:
+        app: rag-service
+        tier: backend
+    spec:
+      # Le cache HF (emptyDir) doit être writable par l'UID non-root du modèle.
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: rag-model-init
+          image: smartcampus-rag-service:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.init_models"]
+          envFrom:
+            - configMapRef: { name: smartcampus-config }
+            - secretRef: { name: smartcampus-secrets }
+          volumeMounts:
+            - name: hf-cache
+              mountPath: /home/appuser/.cache/huggingface
+      containers:
+        - name: rag-service
+          image: smartcampus-rag-service:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: smartcampus-config }
+            - secretRef: { name: smartcampus-secrets }
+          ports:
+            - containerPort: 8002
+          resources:
+            requests: { cpu: "500m", memory: "1Gi", nvidia.com/gpu: "1" }
+            limits: { cpu: "2000m", memory: "3Gi", nvidia.com/gpu: "1" }
+          volumeMounts:
+            - name: hf-cache
+              mountPath: /home/appuser/.cache/huggingface
+          livenessProbe:
+            httpGet: { path: /health/live, port: 8002 }
+            initialDelaySeconds: 25
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /health/ready, port: 8002 }
+            initialDelaySeconds: 30
+            periodSeconds: 15
+      volumes:
+        - name: hf-cache
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-service
+  namespace: smartcampus
+spec:
+  ports:
+    - port: 8002
+      targetPort: 8002
+  selector:
+    app: rag-service

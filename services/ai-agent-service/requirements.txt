@@ -1,0 +1,15 @@
+# Dépendances ai-agent-service (versions épinglées pour build reproductible)
+fastapi==0.115.6
+uvicorn[standard]==0.30.6
+pydantic==2.9.2
+pydantic-settings==2.6.1
+httpx==0.27.2
+langgraph==0.2.76
+langchain-core==0.3.86
+sse-starlette==2.1.3
+python-multipart==0.0.12
+faster-whisper==1.0.3
+gTTS==2.5.3
+# Tests (offline)
+pytest==8.3.3
+pytest-asyncio==0.24.0

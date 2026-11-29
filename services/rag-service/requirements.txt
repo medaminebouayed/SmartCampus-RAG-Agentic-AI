@@ -1,0 +1,28 @@
+# ==============================================================================
+# Dépendances du microservice rag-service (versions épinglées pour la prod)
+# ==============================================================================
+# API HTTP asynchrone et validation des contrats (docs/CONTRACTS.md).
+fastapi==0.136.3
+uvicorn[standard]==0.44.0
+pydantic==2.12.5
+pydantic-settings==2.13.1
+
+# Client HTTP : Ollama (/api/generate) et core-backend (/internal/formations).
+httpx==0.28.1
+
+# Base vectorielle Qdrant (index cosinus, payloads, scroll BM25).
+qdrant-client==1.15.1
+
+# Graphe de connaissances : driver Neo4j + repli embarqué NetworkX.
+neo4j==6.1.0
+networkx==3.6.1
+
+# Embeddings denses BAAI/bge-m3 et cross-encoder BAAI/bge-reranker-v2-m3.
+# PyTorch CUDA (pas la variante CPU) : les modèles tournent sur GPU NVIDIA via
+# `gpus: all` dans docker-compose.yml. Version épinglée pour reproductibilité.
+torch==2.8.0
+sentence-transformers==5.4.0
+
+# Tests unitaires hors ligne (aucune infrastructure externe requise).
+pytest==9.1.1
+pytest-asyncio==1.5.0

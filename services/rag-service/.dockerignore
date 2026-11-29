@@ -1,0 +1,9 @@
+# Fichiers exclus du contexte de build Docker pour rag-service.
+# Les tests et caches Python ne sont pas nécessaires dans l'image de production.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+*.log
+.env
+.git/

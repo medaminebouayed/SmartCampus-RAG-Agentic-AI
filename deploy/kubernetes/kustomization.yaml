@@ -1,0 +1,28 @@
+# Kustomization racine : ordre = namespaces, config, réseau, stockage, services.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: smartcampus
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  # secret.yaml n'est PAS une ressource Kustomize : les secrets sont créés
+  # hors dépôt avec `kubectl create secret ... --from-env-file`. Voir
+  # secret.example.yaml et DEPLOYMENT.md.
+  - network-policies.yaml
+  - persistent-volumes.yaml
+  - postgres-deployment.yaml
+  - redis-deployment.yaml
+  - minio-deployment.yaml
+  - qdrant-deployment.yaml
+  - neo4j-deployment.yaml
+  - clamav-deployment.yaml
+  - ollama-deployment.yaml
+  - frontend-deployment.yaml
+  - core-backend-deployment.yaml
+  - ai-agent-deployment.yaml
+  - rag-deployment.yaml
+  - notification-deployment.yaml
+  - ingestion-cronjob.yaml
+  - ingress.yaml
+  - hpa.yaml

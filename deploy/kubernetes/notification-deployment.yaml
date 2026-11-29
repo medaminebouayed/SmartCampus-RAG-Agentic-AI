@@ -1,0 +1,52 @@
+# Service notifications : OTP, confirmations, relances intelligentes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-deployment
+  namespace: smartcampus
+  labels:
+    app: notification-service
+    tier: backend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: notification-service
+  template:
+    metadata:
+      labels:
+        app: notification-service
+        tier: backend
+    spec:
+      containers:
+        - name: notification-service
+          image: smartcampus-notification-service:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: smartcampus-config }
+            - secretRef: { name: smartcampus-secrets }
+          ports:
+            - containerPort: 8003
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits: { cpu: "500m", memory: "768Mi" }
+          livenessProbe:
+            httpGet: { path: /health/live, port: 8003 }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /health/ready, port: 8003 }
+            initialDelaySeconds: 12
+            periodSeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification-service
+  namespace: smartcampus
+spec:
+  ports:
+    - port: 8003
+      targetPort: 8003
+  selector:
+    app: notification-service

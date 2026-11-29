@@ -1,0 +1,61 @@
+# LLM local Ollama (qwen2.5:7b-instruct). Pas de fine-tuning dans cette version.
+# Un initContainer attend que le serveur réponde puis télécharge le modèle une fois.
+# Image épinglée par digest (v0.40.17), identique à docker-compose.yml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama-deployment
+  namespace: smartcampus
+  labels:
+    app: ollama
+    tier: storage
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+        tier: storage
+    spec:
+      initContainers:
+        - name: pull-model
+          image: ollama/ollama@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
+          command: ["/bin/sh", "-c"]
+          args:
+            - until ollama list >/dev/null 2>&1; do sleep 3; done; ollama pull qwen2.5:7b-instruct
+          env:
+            - name: OLLAMA_HOST
+              value: "http://ollama-service:11434"
+      containers:
+        - name: ollama
+          image: ollama/ollama@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
+          env:
+            - name: OLLAMA_KEEP_ALIVE
+              value: "24h"
+          ports:
+            - containerPort: 11434
+          resources:
+            requests: { cpu: "1000m", memory: "2Gi", nvidia.com/gpu: "1" }
+            limits: { cpu: "4000m", memory: "8Gi", nvidia.com/gpu: "1" }
+          volumeMounts:
+            - name: ollama-data
+              mountPath: /root/.ollama
+      volumes:
+        - name: ollama-data
+          persistentVolumeClaim:
+            claimName: ollama-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama-service
+  namespace: smartcampus
+spec:
+  ports:
+    - port: 11434
+      targetPort: 11434
+  selector:
+    app: ollama

@@ -1,0 +1,41 @@
+# Job nocturne : crawl POLI (robots.txt) des 5 sites officiels -> extraction ->
+# structuration LLM (avec evidence, aucune invention) -> upsert dans les tables
+# métier via core-backend -> indexation Qdrant + Neo4j via rag-service.
+# Aucune image / vidéo / audio n'est téléchargé.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: smartcampus-ingestion-cronjob
+  namespace: smartcampus
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 7200
+      template:
+        metadata:
+          labels:
+            app: ingestion
+            tier: job
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: ingestion-worker
+              image: smartcampus-ingestion-worker:latest
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "pipeline_runner"]
+              envFrom:
+                - configMapRef: { name: smartcampus-config }
+                - secretRef: { name: smartcampus-secrets }
+              env:
+                - name: DRY_RUN
+                  value: "false"
+                - name: SKIP_CRAWL
+                  value: "false"
+              resources:
+                requests: { cpu: "500m", memory: "1Gi" }
+                limits: { cpu: "2000m", memory: "3Gi" }

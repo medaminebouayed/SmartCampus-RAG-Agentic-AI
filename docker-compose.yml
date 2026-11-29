@@ -1,0 +1,588 @@
+# ==============================================================================
+# SmartCampus AI — Production topology (6 services + 6 infrastructure services)
+# ==============================================================================
+# Networks (zero-trust):
+#   gateway_net         : public reverse proxy + frontend + HTTP-facing APIs
+#   backend_internal_net: service-to-service calls (X-Internal-Token), no ingress
+#   db_storage_net      : PostgreSQL, Redis, MinIO, Qdrant, Neo4j, Ollama
+#   egress_net          : sortie contrôlée (HTTP/SMTP) pour crawl, OTP et pulls Ollama
+#
+# Rôles: V=Visiteur, C=Candidat, E=Enseignant, R=Responsable (3 acteurs + visiteur).
+# Le service "rag-service" possède la vraie indexation Qdrant/Neo4j ; l'agent et le
+# core ne font jamais confiance à des données inventées (aucun fallback factice).
+# ==============================================================================
+# Nom de projet explicite : les volumes et images restent stables même si le
+# dossier du dépôt est renommé (important pour ne pas perdre les données ingérées).
+name: smartcampus
+
+networks:
+  gateway_net:
+    driver: bridge
+  backend_internal_net:
+    driver: bridge
+    internal: true
+  db_storage_net:
+    driver: bridge
+    internal: true
+  # Réseau de sortie : aucun port publié, uniquement les conteneurs qui doivent
+  # joindre Internet (crawl officiel, SMTP OTP, registre Ollama). Les réseaux
+  # backend/storage restent internal: true.
+  egress_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  qdrant_data:
+  neo4j_data:
+  neo4j_import:
+  neo4j_plugins:
+  ollama_data:
+  hf_cache:          # modèles sentence-transformers (bge-m3, bge-reranker), UID 10001
+  whisper_hf_cache:  # cache Hugging Face faster-whisper, UID 1001 (volume séparé)
+  whisper_cache:     # modèles faster-whisper
+  scraped_data:      # sortie dry-run du pipeline (provenance JSONL)
+  clamav_data:       # signatures antivirus ClamAV (téléversements)
+
+x-service-env: &service-env
+  env_file:
+    - .env
+
+x-restart: &restart
+  restart: unless-stopped
+
+# Durcissement commun : aucun processus ne peut élever ses privilèges (setuid,
+# capabilities) après le démarrage. Compatible avec les images non-root utilisées ici.
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. Public gateway (Nginx) — only component exposed on 80/443
+  # ---------------------------------------------------------------------------
+  gateway:
+    image: nginx:1.27-alpine
+    container_name: smartcampus-gateway
+    <<: [*restart, *hardening]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/nginx/conf.d:/etc/nginx/conf.d:ro
+    networks:
+      - gateway_net
+    depends_on:
+      frontend:
+        condition: service_healthy
+      core-backend:
+        condition: service_healthy
+      ai-agent-service:
+        condition: service_healthy
+    healthcheck:
+      # 127.0.0.1 explicite : Alpine résout parfois localhost en ::1 alors que
+      # Nginx n'écoute que sur IPv4, ce qui rendait le healthcheck faux-négatif.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/health/gateway || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # 2. Frontend Next.js 15 (standalone server, port 3000, design 2i2s)
+  # ---------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./services/frontend
+      dockerfile: Dockerfile
+    container_name: smartcampus-frontend
+    <<: [*restart, *service-env, *hardening]
+    networks:
+      - gateway_net
+    depends_on:
+      core-backend:
+        condition: service_healthy
+    healthcheck:
+      # Node 22 >= 18 : fetch() natif, aucun curl/wget dans l'image standalone.
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # 3. Core backend — métier, auth/RBAC Casbin, PostgreSQL, MinIO, RGPD
+  #    Propriétaire de toutes les écritures structurées (documents -> tables).
+  # ---------------------------------------------------------------------------
+  core-backend:
+    build:
+      context: ./services/core-backend
+      dockerfile: Dockerfile
+    container_name: smartcampus-core-backend
+    <<: [*restart, *service-env, *hardening]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      DATABASE_URL_SYNC: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+      AI_AGENT_SERVICE_URL: http://ai-agent-service:8001
+      RAG_SERVICE_URL: http://rag-service:8002
+      NOTIFICATION_SERVICE_URL: http://notification-service:8003
+      CLAMAV_ENABLED: "true"
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: 3310
+      CLAMAV_REQUIRED: "true"
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+    networks:
+      - gateway_net
+      - backend_internal_net
+      - db_storage_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request;urllib.request.urlopen(\"http://localhost:8000/health/live\",timeout=3)'"]
+      interval: 20s
+      timeout: 6s
+      retries: 5
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # 3b. Whisper model init — télécharge une seule fois le modèle STT dans le
+  #     volume partagé. Échec explicite si Hugging Face est inaccessible.
+  # ---------------------------------------------------------------------------
+  whisper-model-init:
+    build:
+      context: ./services/ai-agent-service
+      dockerfile: Dockerfile
+    container_name: smartcampus-whisper-model-init
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    <<: *service-env
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    environment:
+      HF_HOME: /home/appuser/.cache/huggingface
+    # Le préchargement instancie WhisperModel(device=cuda) : le GPU est requis.
+    gpus: all
+    volumes:
+      - whisper_cache:/home/appuser/.cache/whisper
+      - whisper_hf_cache:/home/appuser/.cache/huggingface
+    networks:
+      - egress_net
+    command: ["python", "-m", "app.audio.init_model"]
+
+  # ---------------------------------------------------------------------------
+  # 4. AI agent — LangGraph supervisor, dialectes, voix, SSE/WebSocket
+  # ---------------------------------------------------------------------------
+  ai-agent-service:
+    build:
+      context: ./services/ai-agent-service
+      dockerfile: Dockerfile
+    container_name: smartcampus-ai-agent
+    <<: [*restart, *service-env, *hardening]
+    # Premier chargement Whisper : accès Hugging Face via egress_net.
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    environment:
+      HF_HOME: /home/appuser/.cache/huggingface
+      CORE_BACKEND_URL: http://core-backend:8000
+      RAG_SERVICE_URL: http://rag-service:8002
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b-instruct}
+      OLLAMA_TEMPERATURE: ${OLLAMA_TEMPERATURE:-0.2}
+      OLLAMA_MAX_TOKENS: ${OLLAMA_MAX_TOKENS:-2048}
+      LLM_ENABLED: ${LLM_ENABLED:-true}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+    # faster-whisper et les modèles audio utilisent CUDA ; le GPU est exposé
+    # à l'agent comme au RAG et à Ollama.
+    gpus: all
+    volumes:
+      - whisper_cache:/home/appuser/.cache/whisper
+      - whisper_hf_cache:/home/appuser/.cache/huggingface
+    networks:
+      - gateway_net
+      - backend_internal_net
+      - db_storage_net
+      - egress_net
+    depends_on:
+      whisper-model-init:
+        condition: service_completed_successfully
+      core-backend:
+        condition: service_healthy
+      rag-service:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request;urllib.request.urlopen(\"http://localhost:8001/health/live\",timeout=3)'"]
+      interval: 20s
+      timeout: 6s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # 4b. RAG model init — télécharge une seule fois bge-m3 / bge-reranker dans
+  #     le volume partagé. Sans cela, la première requête RAG bloquait sur
+  #     huggingface.co (réseau interne sans sortie) et renvoyait un 503.
+  # ---------------------------------------------------------------------------
+  rag-model-init:
+    build:
+      context: ./services/rag-service
+      dockerfile: Dockerfile
+    container_name: smartcampus-rag-model-init
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    <<: *service-env
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    environment:
+      HF_HOME: /home/appuser/.cache/huggingface
+    # Le préchargement instancie les modèles sur CUDA : le GPU est requis.
+    gpus: all
+    volumes:
+      - hf_cache:/home/appuser/.cache/huggingface
+    networks:
+      - egress_net
+    command: ["python", "-m", "app.init_models"]
+
+  # ---------------------------------------------------------------------------
+  # 5. RAG service — hybrid retrieval, CRAG, Self-RAG, GraphRAG, SQL facts
+  # ---------------------------------------------------------------------------
+  rag-service:
+    build:
+      context: ./services/rag-service
+      dockerfile: Dockerfile
+    container_name: smartcampus-rag
+    <<: [*restart, *service-env, *hardening]
+    # NVIDIA Container Toolkit requis : bge-m3 et le cross-encoder utilisent le GPU.
+    gpus: all
+    # Premier chargement des modèles : accès Hugging Face via egress_net.
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    environment:
+      HF_HOME: /home/appuser/.cache/huggingface
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: 6333
+      NEO4J_URI: neo4j://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      GRAPH_BACKEND: neo4j
+      OLLAMA_BASE_URL: http://ollama:11434
+      CORE_BACKEND_URL: http://core-backend:8000
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+    volumes:
+      - hf_cache:/home/appuser/.cache/huggingface
+    networks:
+      - backend_internal_net
+      - db_storage_net
+      - egress_net
+    depends_on:
+      rag-model-init:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      core-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request;urllib.request.urlopen(\"http://localhost:8002/health/live\",timeout=3)'"]
+      interval: 20s
+      timeout: 6s
+      retries: 5
+      start_period: 40s
+
+  # ---------------------------------------------------------------------------
+  # 6. Notification service — OTP, confirmations, relances (agentic follow-up)
+  # ---------------------------------------------------------------------------
+  notification-service:
+    build:
+      context: ./services/notification-service
+      dockerfile: Dockerfile
+    container_name: smartcampus-notifications
+    <<: [*restart, *service-env, *hardening]
+    # SMTP externe (Gmail) : DNS public explicite, le DNS embarqué Docker
+    # renvoie parfois "server misbehaving" selon l'hôte Windows.
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      CORE_BACKEND_URL: http://core-backend:8000
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+    networks:
+      - backend_internal_net
+      - db_storage_net
+      - egress_net
+    depends_on:
+      redis:
+        condition: service_healthy
+      core-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request;urllib.request.urlopen(\"http://localhost:8003/health/live\",timeout=3)'"]
+      interval: 20s
+      timeout: 6s
+      retries: 5
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # 7. Ingestion worker (one-shot job): crawl -> extract -> chunk -> structure
+  #    -> core-backend (upsert tables) -> rag-service (Qdrant + Neo4j).
+  #    Aucune image/vidéo n'est téléchargée (voir CONTRACTS.md section 2).
+  # ---------------------------------------------------------------------------
+  ingestion-worker:
+    build:
+      context: ./services/data-pipeline
+      dockerfile: Dockerfile
+    container_name: smartcampus-ingestion
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    # Crawl des cinq sites officiels : DNS public explicite (voir notification-service).
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    <<: *service-env
+    environment:
+      CORE_BACKEND_URL: http://core-backend:8000
+      RAG_SERVICE_URL: http://rag-service:8002
+      OLLAMA_BASE_URL: http://ollama:11434
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      SKIP_CRAWL: ${SKIP_CRAWL:-false}
+      DRY_RUN: ${DRY_RUN:-false}
+    volumes:
+      - scraped_data:/app/data
+    networks:
+      - backend_internal_net
+      - db_storage_net
+      - egress_net
+    depends_on:
+      core-backend:
+        condition: service_healthy
+      rag-service:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # 8. Ollama — local LLM qwen2.5:7b-instruct (no fine-tuning in this build)
+  # Image épinglée par digest (v0.40.17) : le tag 0.11.10 n'était plus téléchargeable
+  # de façon fiable. API Ollama compatible, modèle conservé dans ollama_data.
+  # ---------------------------------------------------------------------------
+  ollama:
+    image: ollama/ollama@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
+    container_name: smartcampus-ollama
+    <<: [*restart, *hardening]
+    # Nécessaire si le modèle doit être téléchargé depuis registry.ollama.ai.
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    # Le LLM local qwen2.5:7b-instruct est exécuté sur GPU NVIDIA.
+    gpus: all
+    environment:
+      OLLAMA_KEEP_ALIVE: 24h
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - db_storage_net
+      - egress_net
+    healthcheck:
+      # Utilise le binaire Ollama lui-même : aucun curl/wget requis dans l'image.
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # Pull du modèle local au premier démarrage (job one-shot, redémarrable via
+  # `make ollama-pull`). Sans ce job, le premier chat échouerait en 404 modèle.
+  ollama-init:
+    image: ollama/ollama@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
+    container_name: smartcampus-ollama-init
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    entrypoint: ["/bin/sh", "-c"]
+    # Une seule chaîne : avec `/bin/sh -c`, les éléments supplémentaires deviennent
+    # les paramètres positionnels ($0, $1...) et `ollama` serait exécuté sans args.
+    command:
+      # `ollama pull` contacte toujours le registre ; `ollama show` évite un
+      # téléchargement de plusieurs Go quand le modèle est déjà dans le volume.
+      - "ollama show ${OLLAMA_MODEL:-qwen2.5:7b-instruct} >/dev/null 2>&1 || ollama pull ${OLLAMA_MODEL:-qwen2.5:7b-instruct}"
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - db_storage_net
+      - egress_net
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # 9. Infrastructure data tier
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: smartcampus-postgres
+    <<: [*restart, *hardening]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - db_storage_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: smartcampus-redis
+    <<: [*restart, *hardening]
+    command: redis-server --requirepass ${REDIS_PASSWORD} --appendonly yes
+    volumes:
+      - redis_data:/data
+    networks:
+      - db_storage_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+
+  minio:
+    # MinIO Community removed its Docker Hub images in 2025 (source-only distribution).
+    # Chainguard's AGPLv3 build is maintained, license-free and multi-arch (amd64/arm64).
+    # Pinned by digest so a moving "latest" tag can never break a deployment.
+    image: cgr.dev/chainguard/minio@sha256:304e0bbeb70a9aa0c40ff26d5a9c0a24296019c6d326ba8b75214fb73441d6e9
+    container_name: smartcampus-minio
+    <<: [*restart, *hardening]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      # Alias used by the healthcheck below. URL-encode credentials if they contain
+      # reserved characters (! @ : / # etc.) when rotating MINIO_ROOT_PASSWORD.
+      MC_HOST_local: http://${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}@localhost:9000
+    volumes:
+      - minio_data:/data
+    networks:
+      - db_storage_net
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 10s
+
+  # One-shot : les buckets sont créés avant que le core n'écrive. Le core les
+  # crée aussi paresseusement (storage.py), ce job garantit un état propre au boot.
+  minio-init:
+    image: cgr.dev/chainguard/minio@sha256:304e0bbeb70a9aa0c40ff26d5a9c0a24296019c6d326ba8b75214fb73441d6e9
+    container_name: smartcampus-minio-init
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["/bin/sh", "-c"]
+    # Une seule chaîne : `command: >` était découpé en plusieurs arguments et
+    # /bin/sh -c n'exécutait que `mc` (sous forme d'aide, sans sous-commande).
+    command:
+      - "mc mb --ignore-existing local/${MINIO_BUCKET_DOCUMENTS} && mc mb --ignore-existing local/${MINIO_BUCKET_AUDIO}"
+    environment:
+      # Adresse interne du service (pas localhost : ce job a son propre réseau IP).
+      MC_HOST_local: http://${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}@minio:9000
+    networks:
+      - db_storage_net
+    depends_on:
+      minio:
+        condition: service_healthy
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.2
+    container_name: smartcampus-qdrant
+    <<: [*restart, *hardening]
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - db_storage_net
+    healthcheck:
+      # L'image Qdrant n'a ni curl ni wget : /dev/tcp de bash suffit pour le port.
+      test: ["CMD", "/usr/bin/bash", "-c", "echo > /dev/tcp/127.0.0.1/6333"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  # Analyse antivirus réelle des téléversements (aucune simulation en prod).
+  # Image épinglée par digest ; freshclam nécessite egress_net (jamais de port publié).
+  clamav:
+    image: clamav/clamav@sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614
+    container_name: smartcampus-clamav
+    <<: [*restart, *hardening]
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    volumes:
+      - clamav_data:/var/lib/clamav
+    networks:
+      - db_storage_net
+      - egress_net
+    healthcheck:
+      # Vrai dialogue Clamd : PING -> PONG. freshclam peut prendre plusieurs
+      # minutes au premier démarrage, d'où le start_period généreux.
+      test: ["CMD-SHELL", "printf 'PING\\n' | nc -w 2 127.0.0.1 3310 | grep -q PONG"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 180s
+
+  neo4j:
+    image: neo4j:5.26-community
+    container_name: smartcampus-neo4j
+    <<: [*restart, *hardening]
+    environment:
+      NEO4J_AUTH: ${NEO4J_AUTH}
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_dbms_memory_heap_initial__size: 512m
+      NEO4J_dbms_memory_heap_max__size: 1G
+      NEO4J_dbms_security_procedures_unrestricted: apoc.*
+    volumes:
+      - neo4j_data:/data
+      - neo4j_import:/var/lib/neo4j/import
+      - neo4j_plugins:/plugins
+    networks:
+      - db_storage_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:7474 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
