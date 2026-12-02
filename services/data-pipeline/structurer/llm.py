@@ -61,14 +61,18 @@ class OllamaClient:
         self,
         base_url: Optional[str] = None,
         model: Optional[str] = None,
-        timeout: int = 60,
+        timeout: Optional[int] = None,
     ) -> None:
         base = (base_url or os.environ.get("OLLAMA_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
         if base.endswith("/api"):
             base = base[:-4]
         self.base_url = base
         self.model = model or os.environ.get("OLLAMA_MODEL") or DEFAULT_MODEL
-        self.timeout = timeout
+        try:
+            env_timeout = int(os.environ.get("OLLAMA_TIMEOUT", "180"))
+        except (TypeError, ValueError):
+            env_timeout = 180
+        self.timeout = timeout if timeout is not None else env_timeout
         self.endpoint = f"{self.base_url}/api/generate"
 
     @staticmethod
@@ -79,10 +83,15 @@ class OllamaClient:
             text = re_strip_fences(text)
         start = text.find("[")
         end = text.rfind("]")
-        if start < 0 or end <= start:
-            raise OllamaError("Le modèle n'a pas retourné de tableau JSON")
+        if start >= 0 and end > start:
+            brut = text[start:end + 1]
+        else:
+            # Certains modèles répondent avec un objet unique au lieu d'un
+            # tableau : on l'accepte plutôt que de basculer inutilement sur le
+            # fallback déterministe.
+            brut = text
         try:
-            parsed = json.loads(text[start:end + 1])
+            parsed = json.loads(brut)
         except json.JSONDecodeError as exc:
             raise OllamaError(f"JSON invalide retourné par Ollama: {exc}") from exc
         if isinstance(parsed, dict):

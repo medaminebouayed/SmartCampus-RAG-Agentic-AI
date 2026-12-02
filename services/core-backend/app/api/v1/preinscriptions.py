@@ -36,6 +36,7 @@ from app.db.models import (
     Universite,
     Utilisateur,
     Visiteur,
+    utc_now,
 )
 from app.schemas.candidates import PreregistrationResponse
 
@@ -103,7 +104,7 @@ async def creer_preinscription(
         raise SmartCampusException(404, "PREINSCRIPTION_001", "Formation introuvable")
 
     email = str(req.email).strip().lower()
-    maintenant = datetime.now(timezone.utc)
+    maintenant = utc_now()
     ip = request.client.host if request.client else None
 
     if entity.role == "C":

@@ -16,6 +16,12 @@ from sqlalchemy.pool import StaticPool
 # Add service directory to python path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+# Le mode test doit être actif AVANT l'import de l'application : en production
+# ``Settings`` refuse les secrets par défaut, et la CI ne fournit pas de `.env`.
+# ``setdefault`` laisse un développeur forcer TESTING=false s'il le souhaite.
+os.environ.setdefault("TESTING", "true")
+os.environ.setdefault("APP_ENV", "test")
+
 from app.db.base import Base, get_db
 from app.main import app
 

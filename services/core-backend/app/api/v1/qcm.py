@@ -30,6 +30,7 @@ from app.db.models import (
     QCM,
     Question,
     Reponse,
+    utc_now,
 )
 from app.schemas.qcm import (
     QCMResponse,
@@ -435,7 +436,7 @@ async def submit_qcm_answers(
     total_q = len(qcm.questions)
     score_pct = round((correct_count / max(total_q, 1)) * 100, 2)
     qcm.score = score_pct
-    qcm.datePassation = datetime.now(timezone.utc)
+    qcm.datePassation = utc_now()
     points_forts, points_faibles, recommandation = _synthese_depuis_reponses(qcm)
     qcm.points_forts = points_forts
     qcm.points_faibles = points_faibles

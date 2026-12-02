@@ -35,16 +35,43 @@ Catégories à couvrir (≥10 questions chacune) :
 
 ```bash
 make ingest                                   # corpus réel
-python scripts/evaluate_rag.py --base-url http://localhost:8002
+python scripts/evaluate_rag.py --base-url http://localhost:8002 --workers 1
 ```
 
 Le script envoie toujours `explain: true` : les branches et leurs diagnostics sont
-donc présents dans chaque réponse, sans option CLI supplémentaire.
+donc présents dans chaque réponse, sans option CLI supplémentaire. `--workers`
+parallélise uniquement les appels HTTP (le service garde un état de requête
+isolé). Sur la machine de référence (un seul GPU de 8 Go), la valeur retenue est
+**`1`** : Ollama est borné à `OLLAMA_NUM_PARALLEL=1`, et lancer plusieurs
+requêtes simultanées ne fait que saturer la VRAM partagée sans gain de débit.
+`--limit 2` permet un contrôle rapide, `--offset 20 --limit 10` relance
+uniquement un bloc après un incident Docker, et `--jsonl` écrit les diagnostics
+bruts pour agréger les blocs.
 
-Ablations disponibles sans modifier le code : redémarrer `rag-service` avec
-`RERANKER_ENABLED=false` et/ou `SELF_RAG_ENABLED=false`, puis relancer le benchmark.
-Le drapeau `--ablate` est transmis au service pour les scénarios futurs ; il est
-signalé comme non appliqué tant que le service ne l'implémente pas.
+Ablations disponibles sans modifier le code ni redémarrer le service :
+
+```bash
+python scripts/evaluate_rag.py --base-url http://localhost:8002 --workers 1 --ablate no_reranker
+python scripts/evaluate_rag.py --base-url http://localhost:8002 --workers 1 --ablate no_self_rag
+python scripts/evaluate_rag.py --base-url http://localhost:8002 --workers 1 --ablate no_reranker,no_self_rag
+```
+
+`POST /rag/query` accepte `ablate` ; le pipeline applique l'option **uniquement à la
+requête courante** et la trace dans `branches.ablation` (quand `explain=true`) ainsi que
+dans `branches.reranker.mode` / `reflection.critique`. La configuration globale
+`RERANKER_ENABLED` / `SELF_RAG_ENABLED` reste disponible pour une ablation permanente
+en environnement de test.
+
+Les blocs JSONL sont agrégés sans dépendance externe :
+
+```bash
+python scripts/aggregate_eval.py <dossier_jsonl> <resume.json>
+```
+
+Le script vérifie aussi que les chaînes de `answer_must_not_include` (valeur
+inventée, secret) n'apparaissent pas dans la réponse ; la couverture est
+indiquée séparément car les blocs produits avant l'ajout de ce contrôle ne
+contiennent pas le champ.
 
 ## 3. Métriques
 
@@ -58,26 +85,33 @@ signalé comme non appliqué tant que le service ne l'implémente pas.
 | Groundedness rate | réponses avec `grounded: true` quand une source existe | ≥ 0.95 |
 | Refusal quality | hors corpus : 0 affirmation inventée | 100 % |
 | Dialect parity | écart de faithfulness fr vs tn/arabizi | ≤ 0.05 |
-| Latency p50 / p95 | mesuré par `latency_ms` | p95 < 8 s (GPU NVIDIA) |
+| Latency p50 / p95 | mesuré par `latency_ms` | p95 < 8 s sur GPU dédié ; **non atteint** sur le GPU portable de 8 Go (voir résultats) |
 
-Rapport généré : `docs/EVALUATION_RESULTS.md` (non versionné tant que le corpus n'est pas
-ingéré). Le script imprime un tableau Markdown prêt pour la soutenance.
+Les cibles de faithfulness, answer relevance et context precision/recall supposent
+un juge LLM externe. `scripts/evaluate_rag.py` ne calcule **pas** ces métriques :
+il produit l'intent accuracy, le grounded rate, le refus hors corpus, le domain
+recall et les latences. Les valeurs de faithfulness ne sont donc pas annoncées
+ici tant qu'un juge n'a pas été exécuté.
+
+Rapport généré : `docs/EVALUATION_RESULTS.md`, qui conserve les valeurs mesurées
+et signale explicitement tout protocole incomplet.
 
 ## 4. Pourquoi l'ablation est importante
 
-Le tableau suivant est **le format attendu** (valeurs à remplir après exécution) :
+Le script expose deux ablations réellement appliquées par requête : le reranker
+et Self-RAG. Les autres briques (dense, BM25, multi-query, graphe, SQL) ne sont
+pas désactivables via l'API ; elles ne font donc pas l'objet d'une ligne
+d'ablation mesurée et ne sont pas présentées comme telles.
 
-| Configuration | Faithfulness | Context recall | Intent accuracy | p95 |
+| Configuration | Intent accuracy | Grounded rate | Refus | p95 |
 |---|---|---|---|---|
-| Dense seul | — | — | — | — |
-| Dense + BM25 | — | — | — | — |
-| + Multi-query / RRF | — | — | — | — |
-| + Reranker | — | — | — | — |
-| + GraphRAG | — | — | — | — |
-| + SQL facts | — | — | — | — |
-| + CRAG + Self-RAG (**complet**) | — | — | — | — |
+| Complet (dense + BM25 + graphe + SQL + CRAG + Self-RAG + reranker) | mesuré | mesuré | mesuré | mesuré |
+| Sans reranker | mesuré | mesuré | mesuré | mesuré |
+| Sans Self-RAG | mesuré | mesuré | mesuré | mesuré |
+| Sans reranker ni Self-RAG | mesuré | mesuré | mesuré | mesuré |
 
-Chaque ligne répond à une question de la soutenance : « qu'apporte telle architecture ? ».
+Chaque ligne répond à une question de la soutenance : « qu'apporte telle brique ? ».
+Les valeurs sont reportées dans `docs/EVALUATION_RESULTS.md`.
 
 ## 5. Évaluation du parcours (au-delà du RAG)
 

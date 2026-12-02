@@ -94,6 +94,9 @@ docker-compose.override.yml
 # ------------------------------
 data/scraped/*
 !data/scraped/.gitkeep
+# Journaux/caches produits par l'ingestion : l'état autoritatif est PostgreSQL.
+data/processed/*
+!data/processed/.gitkeep
 services/*/data/scraped/*
 scraped_data/
 uploads/

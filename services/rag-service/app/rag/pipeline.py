@@ -337,9 +337,16 @@ class RAGPipeline:
         return ordered[:top_k]
 
     async def retrieve_ensemble(
-        self, query: str, top_k: int, decision: router.RouteDecision, *, explain: bool = False
+        self,
+        query: str,
+        top_k: int,
+        decision: router.RouteDecision,
+        *,
+        explain: bool = False,
+        ablate: str | None = None,
     ) -> EnsembleResult:
         """Exécute les branches utiles en parallèle puis fusionne les résultats."""
+        ablate_set = {part.strip() for part in (ablate or "").split(",") if part.strip()}
         route = decision.route
         want_multi = route in {
             router.Route.HYBRID_VECTOR_RAG,
@@ -424,9 +431,15 @@ class RAGPipeline:
 
         # --- Reranking puis expansion parent ---
         pool = ranked[: self.settings.candidate_pool_size]
-        reranked = await self._call(
-            self.reranker.rerank, query, pool, self.settings.rerank_top_k
-        )
+        if "no_reranker" in ablate_set:
+            # Ablation contrôlée : la fusion RRF seule est évaluée sans cross-encodeur.
+            reranked = pool[: self.settings.rerank_top_k]
+            reranker_mode = "disabled (ablation no_reranker)"
+        else:
+            reranked = await self._call(
+                self.reranker.rerank, query, pool, self.settings.rerank_top_k
+            )
+            reranker_mode = getattr(self.reranker, "name", "custom")
         final_docs = self.expand_parents(list(reranked or []), top_k)
 
         # --- Preuves unifiées ---
@@ -458,7 +471,7 @@ class RAGPipeline:
             "sql": {"rows": len(sql_facts_list)},
             "fused_top": [doc.id for doc in ranked[:top_k]],
             "router": decision.to_dict(),
-            "reranker": {"mode": getattr(self.reranker, "name", "custom"),
+            "reranker": {"mode": reranker_mode,
                          "docs": len(reranked or [])},
         }
         if two_hop is not None:
@@ -596,12 +609,16 @@ class RAGPipeline:
         top_k: int = 6,
         explain: bool = False,
         conversation_id: int | None = None,
+        ablate: str | None = None,
     ) -> dict[str, Any]:
         """Exécute le pipeline complet et retourne la réponse du contrat §4."""
         started = time.perf_counter()
+        ablate_set = {part.strip() for part in (ablate or "").split(",") if part.strip()}
         decision = self.router.classify(query, language)
         route = decision.route
         branches: dict[str, Any] = {"router": decision.to_dict()}
+        if ablate_set:
+            branches["ablation"] = sorted(ablate_set)
 
         try:
             if route == router.Route.DIRECT_LLM:
@@ -638,7 +655,7 @@ class RAGPipeline:
                     normalized_query=router.normalize_arabizi(text),
                 )
                 last_ensemble = await self.retrieve_ensemble(
-                    text, top_k, current_decision, explain=explain
+                    text, top_k, current_decision, explain=explain, ablate=ablate
                 )
                 return last_ensemble.evidence
 
@@ -686,7 +703,7 @@ class RAGPipeline:
                 outcome.final_query or query, outcome.documents, route, language
             )
             evidence_text = "\n\n".join(item.context_text for item in outcome.documents)
-            if self.settings.self_rag_enabled:
+            if self.settings.self_rag_enabled and "no_self_rag" not in ablate_set:
                 verification = await self.self_rag.verify(
                     answer,
                     evidence_text,
@@ -703,7 +720,11 @@ class RAGPipeline:
             else:
                 reflection = {
                     "verified_claims": len(sources), "dropped_claims": 0,
-                    "critique": "SELF_RAG_ENABLED=false : vérification désactivée.",
+                    "critique": (
+                        "Ablation no_self_rag : vérification désactivée pour cette requête."
+                        if "no_self_rag" in ablate_set
+                        else "SELF_RAG_ENABLED=false : vérification désactivée."
+                    ),
                     "grounded": bool(sources),
                 }
 

@@ -49,12 +49,14 @@ _REL_UPSERT = (
     "SET r += $properties, r.document_id = $document_id"
 )
 _OUT_ANY = (
-    "MATCH (n {{id: $id}})-[r]->(m) "
+    # Requête utilisée telle quelle (sans .format) : les accolades Cypher
+    # doivent donc rester simples, contrairement aux variantes typées.
+    "MATCH (n {id: $id})-[r]->(m) "
     "RETURN m.id AS id, labels(m) AS labels, properties(m) AS properties, "
     "type(r) AS relation, 'out' AS direction LIMIT $limit"
 )
 _IN_ANY = (
-    "MATCH (m)-[r]->(n {{id: $id}}) "
+    "MATCH (m)-[r]->(n {id: $id}) "
     "RETURN m.id AS id, labels(m) AS labels, properties(m) AS properties, "
     "type(r) AS relation, 'in' AS direction LIMIT $limit"
 )

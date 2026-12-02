@@ -143,6 +143,18 @@ async def test_pipeline_returns_contract_response() -> None:
 
 
 @pytest.mark.asyncio
+async def test_pipeline_honors_benchmark_ablations() -> None:
+    """Les ablations de benchmark sont appliquées et explicitement tracées."""
+    result = await build_pipeline().run(
+        QUERY, top_k=3, explain=True, ablate="no_reranker,no_self_rag"
+    )
+    assert result["branches"]["ablation"] == ["no_reranker", "no_self_rag"]
+    assert "ablation" in result["branches"]["reranker"]["mode"]
+    assert "no_self_rag" in result["reflection"]["critique"]
+    assert result["grounded"] is True
+
+
+@pytest.mark.asyncio
 async def test_pipeline_retrieve_only_has_no_answer() -> None:
     """`/rag/retrieve` expose les preuves sans génération."""
     result = await build_pipeline().retrieve_only(QUERY, top_k=3)

@@ -130,7 +130,8 @@ Le RAG doit pouvoir **supprimer** un document :
   "language": "fr",
   "top_k": 6,
   "explain": false,
-  "conversation_id": 42
+  "conversation_id": 42,
+  "ablate": null
 }
 ```
 
@@ -155,7 +156,9 @@ Réponse :
 ```
 
 `explain=true` force `branches` détaillé avec les extraits de chaque architecture
-(utile pour la démo « assemblage de RAG » et l'évaluation).
+(utile pour la démo « assemblage de RAG » et l'évaluation). `ablate` est un champ
+optionnel de benchmark (`no_reranker`, `no_self_rag`, ou les deux séparés par une
+virgule) : il ne s'applique qu'à la requête courante et est tracé dans `branches`.
 
 ## 5. Contrat : agent → core-backend (outils)
 

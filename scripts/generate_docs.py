@@ -26,6 +26,9 @@ DOCS = RACINE / "docs"
 EXCLUS: set[str] = {
     ".git", ".next", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache",
     "dist", "build", ".venv", "venv", ".idea", ".vscode", ".turbo", "coverage",
+    # Données générées par l'ingestion et configuration locale : ni l'une ni
+    # l'autre ne fait partie du code source livré.
+    "data", ".env",
 }
 
 # Description par préfixe de chemin : une ligne par fichier, lisible par un humain.
@@ -37,12 +40,14 @@ REGLES: list[tuple[str, str]] = [
     ("docs/RAG_ARCHITECTURE.md", "Ensemble RAG : dense, BM25, graphe, SQL, CRAG, Self-RAG."),
     ("docs/DEPLOYMENT.md", "Docker, Kubernetes, TLS, sauvegardes, secrets."),
     ("docs/EVALUATION.md", "Protocole et métriques du benchmark (ablation incluse)."),
+    ("docs/EVALUATION_RESULTS.md", "Résultats mesurés : environnement GPU, métriques et ablations."),
     ("docs/LEARNING_GUIDE.md", "Parcours d'apprentissage et concepts par dossier."),
     ("docs/RUNBOOK.md", "Exploitation, incidents et démo de soutenance."),
     ("docs/FILE_MANIFEST.md", "Ce fichier : description générée de chaque fichier."),
     ("docs/DATA_SOURCES.md", "Inventaire généré des sources officielles ingérées."),
     ("scripts/generate_docs.py", "Générateur de ce manifeste et de l'inventaire des sources."),
     ("scripts/evaluate_rag.py", "Benchmark reproductible du RAG sur un golden set."),
+    ("scripts/aggregate_eval.py", "Agrégation des blocs JSONL du benchmark en tableau Markdown."),
     ("scripts/smoke.py", "Test de fumée : health de tous les services + contrat RAG."),
     ("deploy/nginx/nginx.conf", "Config Nginx : logs JSON, zones de rate limiting, gzip."),
     ("deploy/nginx/conf.d/default.conf", "Routes publiques : /, /api, /ws/chat, blocage /internal."),
@@ -57,7 +62,8 @@ REGLES: list[tuple[str, str]] = [
     ("ml-fine-tuning/", "Matériel optionnel : NON utilisé dans cette version (pas de fine-tuning)."),
     ("tests/", "Tests de contrat et de fumée inter-services."),
     (".env.example", "Template de configuration (placeholders uniquement)."),
-    (".env", "Configuration active locale (secrets de développement)."),
+    (".gitignore", "Fichiers exclus du dépôt (secrets, données générées, caches)."),
+    (".github/workflows/ci.yml", "CI GitHub Actions : YAML, contrats, 5 services, build Next.js, images Docker."),
     ("docker-compose.yml", "Topologie production : 6 services applicatifs + 6 infra."),
     ("docker-compose.override.yml", "Overrides de développement : exposition des ports."),
     ("Makefile", "Commandes : build, up, ingest, test, verify, k8s."),
@@ -88,7 +94,7 @@ def decrire(rel: str) -> str:
     if rel.endswith((".ts", ".tsx")):
         return "Module TypeScript/React : voir les commentaires en tête de fichier."
     if rel.endswith((".yaml", ".yml")):
-        return "Manifests Docker/Kubernetes : commentaires inline en français."
+        return "Configuration YAML (Docker/Kubernetes/CI) : commentaires inline en français."
     if rel.endswith(".md"):
         return "Documentation complémentaire du service ou du dossier."
     if rel.endswith(".jsonl"):
@@ -179,10 +185,18 @@ def generer_sources() -> None:
                     enregistrements.append(json.loads(ligne))
                 except json.JSONDecodeError:
                     continue
+        # Le crawler écrit une ligne par passage : un même document peut être
+        # recensé plusieurs fois. On déduplique sur (URL, SHA-256) pour ne pas
+        # annoncer un corpus plus gros qu'il ne l'est réellement.
+        uniques: dict[tuple[str, str], dict] = {}
+        for item in enregistrements:
+            cle = (str(item.get("url", "")), str(item.get("sha256", "")))
+            uniques.setdefault(cle, item)
+        documents = list(uniques.values())
         par_domaine: dict[str, int] = collections.Counter()
         par_mime: dict[str, int] = collections.Counter()
         octets = 0
-        for item in enregistrements:
+        for item in documents:
             url = str(item.get("url", ""))
             domaine = url.split("/")[2] if "://" in url else "inconnu"
             par_domaine[domaine] += 1
@@ -191,27 +205,33 @@ def generer_sources() -> None:
         lignes += [
             f"Généré le {dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}.",
             "",
-            f"- Documents indexés : **{len(enregistrements)}**",
-            f"- Volume total : **{octets / 1024 / 1024:.1f} Mo**",
+            "> Ce manifest recense les documents **téléchargés par le crawler**. "
+            "Il ne prouve pas à lui seul que chaque document a été découpé et "
+            "indexé : l'état réel de l'index (PostgreSQL, Qdrant, Neo4j) se "
+            "vérifie séparément (voir `docs/RUNBOOK.md`).",
+            "",
+            f"- Enregistrements de crawl lus : **{len(enregistrements)}**",
+            f"- Documents uniques (URL + SHA-256) : **{len(documents)}**",
+            f"- Volume des fichiers recensés : **{octets / 1024 / 1024:.1f} Mo**",
             f"- Fichiers manifest : {', '.join(str(p.relative_to(RACINE)) for p in manifests)}",
             "",
-            "| Domaine | Documents |",
+            "| Domaine | Documents uniques |",
             "|---|---:|",
         ]
         for domaine, compte in sorted(par_domaine.items()):
             lignes.append(f"| {domaine} | {compte} |")
-        lignes += ["", "| Type MIME | Documents |", "|---|---:|"]
+        lignes += ["", "| Type MIME | Documents uniques |", "|---|---:|"]
         for mime, compte in sorted(par_mime.items()):
             lignes.append(f"| {mime} | {compte} |")
         lignes += ["", "| URL | Titre | SHA-256 (12) | Date |", "|---|---|---|---|"]
-        for item in enregistrements[:400]:
+        for item in documents[:400]:
             url = str(item.get("url", ""))
             titre = str(item.get("title", "")).replace("|", "/")[:90]
             digest = str(item.get("sha256", ""))[:12]
             date = str(item.get("crawled_at", ""))[:19]
             lignes.append(f"| {url} | {titre} | `{digest}` | {date} |")
-        if len(enregistrements) > 400:
-            lignes.append(f"| … | {len(enregistrements) - 400} autres | | |")
+        if len(documents) > 400:
+            lignes.append(f"| … | {len(documents) - 400} autres | | |")
         lignes.append("")
     (DOCS / "DATA_SOURCES.md").write_text("\n".join(lignes), encoding="utf-8")
 

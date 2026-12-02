@@ -247,6 +247,7 @@ async def rag_query(payload: schemas.QueryRequest) -> schemas.QueryResponse:
         top_k=payload.top_k,
         explain=payload.explain,
         conversation_id=payload.conversation_id,
+        ablate=payload.ablate,
     )
     return schemas.QueryResponse.model_validate(result)
 

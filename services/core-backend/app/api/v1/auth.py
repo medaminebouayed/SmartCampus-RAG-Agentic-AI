@@ -96,8 +96,10 @@ async def create_visitor_session(response: Response, db: AsyncSession = Depends(
     session_id = f"sess_{uuid.uuid4()}"
     token = create_visitor_session_token(session_id)
     
-    # Track visitor in DB
-    visiteur = Visiteur(sessionToken=token)
+    # La BNE stocke l'identifiant court (`sess_uuid`), pas le JWT signé :
+    # `sessionToken` est VARCHAR(255) et un JWT dépasse cette limite. Le client
+    # reçoit le JWT ; `get_current_entity` le décode puis cherche ce `sub` en DB.
+    visiteur = Visiteur(sessionToken=session_id)
     db.add(visiteur)
     await db.commit()
 

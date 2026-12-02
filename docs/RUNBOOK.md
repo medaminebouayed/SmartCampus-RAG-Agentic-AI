@@ -36,12 +36,29 @@ La réponse doit contenir `sources[]` non vide et `branches` avec `vector`, `bm2
 | Réindexer après un nouveau document | `POST /api/v1/documents/{id}/reindex` (rôle R) |
 | Forcer l'ingestion complète | `make ingest` |
 | Ingestion sans écriture (dry-run) | `make ingest-dry` |
+| Reprendre après incident sans recrawler | `SKIP_CRAWL=true docker compose up -d ingestion-worker` |
 | Voir les sources réellement ingérées | `cat docs/DATA_SOURCES.md` |
 | Créer le Responsable initial | `make seed` |
 | Envoyer les relances | `POST http://localhost:8003/internal/reminders/run` + token interne |
 | Voir l'état des agents | `GET /api/v1/admin/agents/status` (rôle R) |
 | Exporter un dossier candidat | `GET /api/v1/candidates/me/export` (rôle C) |
 | Sauvegarder | voir `docs/DEPLOYMENT.md` §2 |
+
+## 2 bis. Incident : lenteur extrême ou `exit 137` sur `ollama` / `rag-service`
+
+Symptôme observé pendant le benchmark : latences de 40–90 s, puis
+`smartcampus-ollama` et `smartcampus-rag` en `Exited (137)` sans `OOMKilled`
+cgroup (pression mémoire côté hôte).
+
+1. `nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader`
+   → sur 8 Go, `qwen2.5:7b` + bge-m3 + bge-reranker ne tiennent pas ensemble.
+2. Vérifier que `docker-compose.yml` conserve :
+   `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_CONTEXT_LENGTH=4096`,
+   `OLLAMA_MAX_LOADED_MODELS=1` et `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
+3. Relancer **un seul** benchmark à `--workers 1` ; ne pas relancer `--workers 2+`
+   sur un GPU de 8 Go.
+4. Si les conteneurs sont tombés : `docker compose up -d --no-build` puis attendre
+   `/health/ready`, avant de reprendre le bloc courant (`--offset`/`--limit`).
 
 ## 3. Incident : réponse sans source
 
@@ -58,6 +75,25 @@ La réponse doit contenir `sources[]` non vide et `branches` avec `vector`, `bm2
 3. Si confiance < 0.65, réécrire le prompt de structuration ou ajouter un regex
    déterministe dans `data-pipeline/structurer/` — ne pas baisser le seuil en production.
 4. Vérifier `VersionDocument` / `TraitementDocument` pour l'audit de la modification.
+5. Les contrats déjà structurés sont persistés dans `/app/data/processed/payloads/`
+   et les identifiants publiés dans `/app/data/processed/published_documents.json`
+   du volume `smartcampus_scraped_data` : une panne réseau ou un redémarrage ne
+   rejoue pas la structuration Ollama des documents déjà traités (voir la commande
+   de reprise ci-dessus). Le dossier hôte `data/processed/` n'est pas le journal
+   actif du conteneur.
+6. Si le journal semble régresser pendant une reprise, vérifier qu'aucun conteneur
+   one-off n'écrit encore dans le même volume :
+   `docker ps -a --filter name=smartcampus-ingestion` ne doit afficher que
+   `smartcampus-ingestion`. Supprimer tout `smartcampus-ingestion-worker-run-*`
+   résiduel avant de relancer.
+7. `documents_seen` compte les enregistrements du manifeste, pas les identifiants
+   uniques. Comparer `published_documents.json` au nombre de `document_id`
+   distincts du manifeste avant de conclure à une perte : les doublons et les
+   documents au texte trop court sont volontairement ignorés.
+8. Le conteneur peut terminer avec le code `1` alors que `publish_failures = 0` :
+   `pipeline_runner.py` compte aussi les erreurs sources non fatales du crawl
+   (`crawl_errors`). Le résumé JSON fait foi ; aucune citation n'est produite
+   pour ces sources indisponibles.
 
 ## 5. Incident : 403 sur un candidat
 

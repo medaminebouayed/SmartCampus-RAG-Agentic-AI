@@ -37,7 +37,7 @@ def get(url: str, timeout: int = 10) -> tuple[int, str]:
         return 0, str(exc)
 
 
-def post_json(url: str, corps: dict[str, Any], timeout: int = 60) -> tuple[int, dict]:
+def post_json(url: str, corps: dict[str, Any], timeout: int = 180) -> tuple[int, dict]:
     """Effectue un POST JSON et retourne (code HTTP, corps décodé)."""
     requete = urllib.request.Request(
         url,

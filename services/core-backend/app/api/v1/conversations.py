@@ -195,7 +195,9 @@ async def send_message(
                 "session_token": entity.session_token,
             },
         },
-        timeout=60.0,
+        # Le RAG hybride (embeddings + cross-encoder + Ollama) peut dépasser
+        # 30 s ; laisser une marge suffisante avant de déclarer l'agent HS.
+        timeout=180.0,
         code_erreur="LLM_001",
     )
     if data.get("_mock"):

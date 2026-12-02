@@ -17,9 +17,6 @@
 /** Code de rôle métier, conforme au diagramme de classes et à CONTRACTS.md. */
 export type Role = 'V' | 'C' | 'E' | 'R';
 
-/** Rôle tel que renvoyé par le backend historique (A = responsable unifié). */
-export type RoleBackend = Role | 'A';
-
 /** Langues prises en charge par la détection de l'agent (table 18). */
 export type Langue = 'fr' | 'tn' | 'arabizi';
 
@@ -42,7 +39,7 @@ export type HorodatageISO = string;
 /** Utilisateur authentifié renvoyé par GET /auth/me. */
 export interface UtilisateurAuthentifie {
   id: number;
-  role: RoleBackend;
+  role: Role;
   nom: string;
   prenom?: string;
   email: string;
@@ -72,7 +69,7 @@ export interface ReponseConnexion {
   utilisateur?: UtilisateurAuthentifie;
   /** L'API peut exiger une vérification OTP avant d'ouvrir le tableau de bord. */
   otp_requis?: boolean;
-  role?: RoleBackend;
+  role?: Role;
 }
 
 /** Corps de POST /auth/otp/request. */

@@ -11,9 +11,19 @@
   `WHISPER_COMPUTE_TYPE=float16`). PyTorch est épinglé en build CUDA
   (`torch==2.8.0`, jamais le suffixe `+cpu`). Vérifier l'hôte avec
   `docker run --rm --gpus all nvidia/cuda:13.2.2-base-ubuntu24.04 nvidia-smi`.
+  **VRAM** : 8 Go suffisent pour démarrer, mais `qwen2.5:7b`, bge-m3 et le
+  reranker ne cohabitent pas entièrement ; Ollama est donc borné à
+  `OLLAMA_NUM_PARALLEL=1` et les benchmarks tournent à `--workers 1`. Pour des
+  latences p95 < 8 s, prévoir **16 Go de VRAM ou plus** (ou un GPU dédié par
+  famille de modèles).
 - Kubernetes ≥ 1.29 + `kubectl` + NVIDIA GPU Operator (device plugin) + contrôleur
   Ingress nginx + cert-manager (optionnel) pour le cluster. Les manifests RAG,
   Ollama et agent demandent `nvidia.com/gpu: "1"`.
+- **Cluster mono-GPU** : Ollama et `rag-service` demandent chacun un GPU entier ;
+  sur un nœud à un seul GPU, ils ne seront pas planifiés ensemble. Utiliser soit
+  un nœud à ≥ 2 GPU, soit le time-slicing NVIDIA (partage du device), soit
+  `docker compose` pour la démonstration mono-GPU. Ce point est une limite
+  d'infrastructure, pas un fallback CPU.
 - Node 22 pour le développement frontend, Python 3.12 pour les tests hors conteneur.
 
 ## 2. Docker Compose

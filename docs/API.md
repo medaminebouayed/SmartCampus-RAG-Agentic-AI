@@ -84,7 +84,8 @@ pas exposées par la passerelle.
 Aucune route `/rag/search` n'est exposée par le core-backend ni par la passerelle.
 La recherche est **interne** :
 
-- `POST http://rag-service:8002/rag/query` — réponse sourcée ;
+- `POST http://rag-service:8002/rag/query` — réponse sourcée (champ optionnel
+  `ablate` : `no_reranker`, `no_self_rag` ou les deux, pour le benchmark) ;
 - `POST http://rag-service:8002/rag/retrieve` — recherche seule ;
 - `POST http://ai-agent-service:8001/rag/search` — proxy interne rétrocompatible.
 

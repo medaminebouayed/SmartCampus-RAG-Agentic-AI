@@ -115,6 +115,11 @@ class QueryRequest(BaseModel):
     top_k: int = Field(default=6, ge=1, le=50)
     explain: bool = False
     conversation_id: int | None = None
+    # Ablation de benchmark : `no_reranker`, `no_self_rag` ou les deux
+    # séparés par une virgule. Ce champ n'affaiblit jamais la configuration
+    # de production : il ne s'applique qu'à la requête courante et est
+    # explicitement reporté dans `branches` quand `explain=true`.
+    ablate: str | None = None
 
 
 class RetrieveRequest(BaseModel):

@@ -175,6 +175,10 @@ services:
       - 1.1.1.1
     environment:
       HF_HOME: /home/appuser/.cache/huggingface
+      # Le client Xet parallélise des blocs de ~61 Mo et a fait tuer ce job
+      # one-shot (exit 137) sur 16 Go de RAM. Le téléchargement HTTP classique
+      # est plus lent mais déterministe et sobre en mémoire.
+      HF_HUB_DISABLE_XET: "1"
     # Le préchargement instancie WhisperModel(device=cuda) : le GPU est requis.
     gpus: all
     volumes:
@@ -183,6 +187,11 @@ services:
     networks:
       - egress_net
     command: ["python", "-m", "app.audio.init_model"]
+    # L'image de l'agent porte un HEALTHCHECK HTTP : il ne peut jamais réussir
+    # sur un job one-shot sans serveur. Le désactiver évite un état "unhealthy"
+    # trompeur et n'empêche pas `service_completed_successfully`.
+    healthcheck:
+      disable: true
 
   # ---------------------------------------------------------------------------
   # 4. AI agent — LangGraph supervisor, dialectes, voix, SSE/WebSocket
@@ -199,6 +208,7 @@ services:
       - 1.1.1.1
     environment:
       HF_HOME: /home/appuser/.cache/huggingface
+      HF_HUB_DISABLE_XET: "1"
       CORE_BACKEND_URL: http://core-backend:8000
       RAG_SERVICE_URL: http://rag-service:8002
       OLLAMA_BASE_URL: http://ollama:11434
@@ -253,6 +263,7 @@ services:
       - 1.1.1.1
     environment:
       HF_HOME: /home/appuser/.cache/huggingface
+      HF_HUB_DISABLE_XET: "1"
     # Le préchargement instancie les modèles sur CUDA : le GPU est requis.
     gpus: all
     volumes:
@@ -260,6 +271,9 @@ services:
     networks:
       - egress_net
     command: ["python", "-m", "app.init_models"]
+    # Même raison que whisper-model-init : job one-shot, pas de serveur HTTP.
+    healthcheck:
+      disable: true
 
   # ---------------------------------------------------------------------------
   # 5. RAG service — hybrid retrieval, CRAG, Self-RAG, GraphRAG, SQL facts
@@ -278,6 +292,11 @@ services:
       - 1.1.1.1
     environment:
       HF_HOME: /home/appuser/.cache/huggingface
+      HF_HUB_DISABLE_XET: "1"
+      # Évite la fragmentation de l'allocateur CUDA quand les modèles
+      # d'embedding et de reranking se chargent successivement sur 8 Go.
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      TOKENIZERS_PARALLELISM: "false"
       QDRANT_HOST: qdrant
       QDRANT_PORT: 6333
       NEO4J_URI: neo4j://neo4j:7687
@@ -398,7 +417,15 @@ services:
     # Le LLM local qwen2.5:7b-instruct est exécuté sur GPU NVIDIA.
     gpus: all
     environment:
-      OLLAMA_KEEP_ALIVE: 24h
+      # GPU de 8 Go : qwen2.5:7b + bge-m3 + bge-reranker ne tiennent pas
+      # ensemble si Ollama réserve plusieurs slots KV. Un seul slot borné à
+      # 4k de contexte évite les arrêts `exit 137` observés pendant le
+      # benchmark et laisse la VRAM aux modèles d'embedding/reranking.
+      # L'ingestion reste correcte, simplement moins parallèle.
+      OLLAMA_KEEP_ALIVE: 5m
+      OLLAMA_NUM_PARALLEL: 1
+      OLLAMA_MAX_LOADED_MODELS: 1
+      OLLAMA_CONTEXT_LENGTH: 4096
     volumes:
       - ollama_data:/root/.ollama
     networks:
@@ -430,6 +457,10 @@ services:
       # `ollama pull` contacte toujours le registre ; `ollama show` évite un
       # téléchargement de plusieurs Go quand le modèle est déjà dans le volume.
       - "ollama show ${OLLAMA_MODEL:-qwen2.5:7b-instruct} >/dev/null 2>&1 || ollama pull ${OLLAMA_MODEL:-qwen2.5:7b-instruct}"
+    # Job one-shot : aucun port à sonder (le HEALTHCHECK de l'image Ollama ne
+    # s'applique pas à ce conteneur de `pull`).
+    healthcheck:
+      disable: true
     environment:
       OLLAMA_HOST: http://ollama:11434
     volumes:
@@ -516,6 +547,9 @@ services:
     # /bin/sh -c n'exécutait que `mc` (sous forme d'aide, sans sous-commande).
     command:
       - "mc mb --ignore-existing local/${MINIO_BUCKET_DOCUMENTS} && mc mb --ignore-existing local/${MINIO_BUCKET_AUDIO}"
+    # Job one-shot : aucun serveur à sonder.
+    healthcheck:
+      disable: true
     environment:
       # Adresse interne du service (pas localhost : ce job a son propre réseau IP).
       MC_HOST_local: http://${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}@minio:9000

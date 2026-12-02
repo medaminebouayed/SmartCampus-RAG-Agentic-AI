@@ -12,11 +12,15 @@ Métriques calculées ici (sans dépendance externe) :
 Les métriques nécessitant un judge LLM (faithfulness, answer relevance) sont
 laissées au rapport `docs/EVALUATION.md` : le script imprime les champs bruts
 nécessaires pour les renseigner à la main ou via un judge externe.
+
+`--workers` parallélise les appels HTTP ; le service applique chaque ablation
+par requête, donc plusieurs configurations peuvent être mesurées sans redémarrage.
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import statistics
 import sys
@@ -38,8 +42,8 @@ def appeler_rag(base_url: str, question: dict[str, Any], ablate: str | None, tim
         "explain": True,
     }
     if ablate:
-        # Le rag-service ignore ce champ s'il n'implémente pas l'ablation :
-        # le script signale alors que la configuration manuelle est nécessaire.
+        # Le rag-service applique l'ablation à la requête courante et la trace
+        # dans `branches.ablation` quand `explain=true`.
         corps["ablate"] = ablate
     requete = urllib.request.Request(
         base_url.rstrip("/") + "/rag/query",
@@ -71,6 +75,74 @@ def pourcentage(numerateur: int, denominateur: int) -> str:
     return f"{(100.0 * numerateur / denominateur) if denominateur else 0:.1f}%"
 
 
+def analyser_cas(
+    cas: dict[str, Any], base_url: str, ablate: str | None, timeout: int
+) -> dict[str, Any]:
+    """Appelle le RAG pour un cas et calcule ses indicateurs binaires."""
+    diagnostic: dict[str, Any] = {
+        "id": cas.get("id"),
+        "language": cas.get("language", "fr"),
+        "route_attendue": cas.get("intent"),
+        "route": "?",
+        "sources": 0,
+        "grounded": False,
+        "latence": 0.0,
+        "erreur": None,
+        "intent_ok": False,
+        "refus_ok": False,
+        "domaine_ok": False,
+        "ablation_ok": False,
+        # Vérifie qu'aucune chaîne interdite (valeur inventée, secret) ne
+        # figure dans la réponse. Champ additif : les anciens JSONL sans ce
+        # champ restent agrégeables.
+        "invention_ok": None,
+        "answer": "",
+        "attend_refus": bool(cas.get("expect_refusal", False)),
+    }
+    try:
+        reponse = appeler_rag(base_url, cas, ablate, timeout)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        diagnostic["erreur"] = str(exc)
+        return diagnostic
+
+    route_attendue = cas.get("intent")
+    route = reponse.get("route", "?")
+    sources = reponse.get("sources", []) or []
+    grounded = bool(reponse.get("grounded"))
+    diagnostic["route"] = route
+    diagnostic["sources"] = len(sources)
+    diagnostic["grounded"] = grounded
+    diagnostic["latence"] = float(reponse.get("latency_ms", 0) or 0)
+    diagnostic["intent_ok"] = route_attendue is None or route == route_attendue
+
+    reponse_texte = str(reponse.get("answer", "") or "")
+    interdits = [str(valeur) for valeur in cas.get("answer_must_not_include", [])]
+    diagnostic["invention_ok"] = not any(
+        interdit.lower() in reponse_texte.lower() for interdit in interdits if interdit
+    )
+    # Extrait conservé pour l'audit de la soutenance (réponses publiques).
+    diagnostic["answer"] = reponse_texte[:600]
+
+    if cas.get("expect_refusal", False):
+        diagnostic["refus_ok"] = not sources and (
+            not grounded or "introuvable" in str(reponse.get("answer", "")).lower()
+        )
+    else:
+        diagnostic["refus_ok"] = False
+
+    domaines_attendus = set(cas.get("expected_source_domains", []))
+    diagnostic["domaine_ok"] = not domaines_attendus or any(
+        any(domaine in str(source.get("url", "")) for domaine in domaines_attendus)
+        for source in sources
+    )
+
+    if ablate:
+        attendu = {part.strip() for part in ablate.split(",") if part.strip()}
+        observe = set((reponse.get("branches") or {}).get("ablation") or [])
+        diagnostic["ablation_ok"] = bool(attendu and attendu <= observe)
+    return diagnostic
+
+
 def main() -> int:
     """Point d'entrée CLI."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -79,76 +151,115 @@ def main() -> int:
     parser.add_argument(
         "--ablate",
         default=None,
-        help="marqueur de benchmark transmis au service (ignoré s'il n'est pas implémenté)",
+        help="ablation demandée à la requête, par exemple no_reranker,no_self_rag",
     )
-    parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="nombre d'appels HTTP concurrents (1 par défaut, 2 recommandé sur GPU unique)",
+    )
+    parser.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="premier cas du golden set à exécuter (0 = début)",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="nombre de cas à exécuter (0 = tous), utile pour un rapide contrôle",
+    )
+    parser.add_argument(
+        "--jsonl",
+        default=None,
+        help="fichier JSONL de sortie des diagnostics (utile pour agréger plusieurs blocs)",
+    )
+    parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
 
+    if args.workers < 1:
+        raise SystemExit("--workers doit être >= 1")
+    if args.offset < 0:
+        raise SystemExit("--offset doit être >= 0")
+    if args.limit < 0:
+        raise SystemExit("--limit doit être >= 0")
+
     golden = charger_golden(Path(args.golden))
-    intent_ok = 0
-    grounded_ok = 0
-    refus_ok = 0
-    domaine_ok = 0
+    fin = args.offset + args.limit if args.limit else None
+    cas_a_executer = golden[args.offset : fin]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as executor:
+        diagnostics = list(
+            executor.map(
+                lambda cas: analyser_cas(cas, args.base_url, args.ablate, args.timeout),
+                cas_a_executer,
+            )
+        )
+
+    if args.jsonl:
+        destination = Path(args.jsonl)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("w", encoding="utf-8") as handle:
+            for diagnostic in diagnostics:
+                handle.write(json.dumps(diagnostic, ensure_ascii=False) + "\n")
+
+    intent_ok = grounded_ok = refus_ok = domaine_ok = ablation_ok = 0
+    invention_ok = invention_total = 0
     latences: list[float] = []
     lignes = [
         "| id | langue | route attendue | route obtenue | sources | grounded | latence |",
         "|---|---|---|---|---:|---|---:|",
     ]
-
-    for cas in golden:
-        try:
-            rep = appeler_rag(args.base_url, cas, args.ablate, args.timeout)
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            print(f"ERREUR {cas.get('id')}: {exc}", file=sys.stderr)
+    for diagnostic in diagnostics:
+        if diagnostic["erreur"]:
+            print(f"ERREUR {diagnostic['id']}: {diagnostic['erreur']}", file=sys.stderr)
             continue
-        route_attendue = cas.get("intent")
-        route = rep.get("route", "?")
-        sources = rep.get("sources", []) or []
-        grounded = bool(rep.get("grounded"))
-        latence = float(rep.get("latency_ms", 0) or 0)
-        latences.append(latence)
-
-        if route_attendue is None or route == route_attendue:
-            intent_ok += 1
-        hors_corpus = bool(cas.get("expect_refusal", False))
-        if hors_corpus:
-            # Un refus correct = grounded False ou réponse explicite sans source.
-            if not sources and (not grounded or "introuvable" in str(rep.get("answer", "")).lower()):
-                refus_ok += 1
-        elif grounded and sources:
-            grounded_ok += 1
-        domaines_attendus = set(cas.get("expected_source_domains", []))
-        if domaines_attendus and any(
-            any(d in str(src.get("url", "")) for d in domaines_attendus) for src in sources
-        ):
-            domaine_ok += 1
-        elif not domaines_attendus:
-            domaine_ok += 1
+        intent_ok += int(diagnostic["intent_ok"])
+        refus_ok += int(diagnostic["refus_ok"])
+        ablation_ok += int(diagnostic["ablation_ok"])
+        if diagnostic.get("invention_ok") is not None:
+            invention_ok += int(bool(diagnostic["invention_ok"]))
+            invention_total += 1
+        latences.append(diagnostic["latence"])
+        if not diagnostic["attend_refus"]:
+            # Domain recall et groundedness ne concernent que les cas avec source.
+            domaine_ok += int(diagnostic["domaine_ok"])
+            grounded_ok += int(bool(diagnostic["grounded"] and diagnostic["sources"]))
         lignes.append(
-            f"| {cas.get('id')} | {cas.get('language', 'fr')} | {route_attendue or '—'} | "
-            f"{route} | {len(sources)} | {grounded} | {latence:.0f} |"
+            f"| {diagnostic['id']} | {diagnostic['language']} | "
+            f"{diagnostic['route_attendue'] or '—'} | {diagnostic['route']} | "
+            f"{diagnostic['sources']} | {diagnostic['grounded']} | "
+            f"{diagnostic['latence']:.0f} |"
         )
 
-    total = len(golden)
+    total = len(cas_a_executer)
     latences_triees = sorted(latences)
     p50 = statistics.median(latences_triees) if latences_triees else 0
     p95 = latences_triees[min(len(latences_triees) - 1, int(0.95 * len(latences_triees)))] if latences_triees else 0
-    nb_refus = sum(1 for c in golden if c.get("expect_refusal"))
+    nb_refus = sum(1 for cas in cas_a_executer if cas.get("expect_refusal", False))
     nb_sources = total - nb_refus
 
     print("\n".join(lignes))
     print()
+    print(f"# cas={total}, offset={args.offset}, workers={args.workers}, reponses={len(latences)}")
     print("| Métrique | Résultat |")
     print("|---|---:|")
     print(f"| Intent accuracy | {pourcentage(intent_ok, total)} |")
     print(f"| Grounded rate | {pourcentage(grounded_ok, nb_sources)} |")
     print(f"| Refus hors corpus | {pourcentage(refus_ok, nb_refus)} |")
-    print(f"| Domain recall | {pourcentage(domaine_ok, total)} |")
+    print(f"| Domain recall | {pourcentage(domaine_ok, nb_sources)} |")
     print(f"| Latence p50 / p95 | {p50:.0f} / {p95:.0f} ms |")
+    if invention_total:
+        print(
+            f"| Chaînes interdites absentes | "
+            f"{pourcentage(invention_ok, invention_total)} "
+            f"({invention_total} cas vérifiés) |"
+        )
     if args.ablate:
         print(
-            f"\nMarqueur envoyé : {args.ablate} "
-            "(vérifier dans `branches` que le service l'a réellement appliqué)."
+            f"\nAblation appliquée et tracée : {args.ablate} "
+            f"({ablation_ok}/{total} réponses)"
         )
     return 0
 

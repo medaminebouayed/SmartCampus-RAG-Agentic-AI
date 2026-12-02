@@ -41,6 +41,13 @@ spec:
           envFrom:
             - configMapRef: { name: smartcampus-config }
             - secretRef: { name: smartcampus-secrets }
+          env:
+            # Limite la fragmentation CUDA quand bge-m3 et le reranker se
+            # chargent successivement (GPU de 8 Go).
+            - name: PYTORCH_CUDA_ALLOC_CONF
+              value: "expandable_segments:True"
+            - name: TOKENIZERS_PARALLELISM
+              value: "false"
           ports:
             - containerPort: 8002
           resources:

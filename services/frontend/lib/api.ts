@@ -47,7 +47,6 @@ import type {
   ResultatPagine,
   ResultatQCM,
   Role,
-  RoleBackend,
   SessionVisiteur,
   StatistiquesOverview,
   StatistiqueProgramme,
@@ -134,10 +133,9 @@ export function enregistrerSessionVisiteur(token: string): void {
   }
 }
 
-/** Normalise le rôle historique `A` vers `R` (responsable unifié). */
-export function normaliserRole(role: RoleBackend | undefined): Role | undefined {
-  if (role === 'A') return 'R';
-  return role;
+/** Valide un rôle reçu de l'API : seul le domaine V/C/E/R est accepté. */
+export function normaliserRole(role: Role | string | undefined): Role | undefined {
+  return role === 'V' || role === 'C' || role === 'E' || role === 'R' ? role : undefined;
 }
 
 /** Construit les en-têtes communs à toutes les requêtes. */
@@ -479,10 +477,11 @@ export const api = {
   /** Récupère l'utilisateur courant (401 si aucun cookie valide). */
   async moi(): Promise<UtilisateurAuthentifie> {
     const utilisateur = await donnees<UtilisateurAuthentifie>('/auth/me');
-    return {
-      ...utilisateur,
-      role: normaliserRole(utilisateur.role) ?? utilisateur.role,
-    };
+    const role = normaliserRole(utilisateur.role);
+    if (!role) {
+      throw new ErreurService(500, 'Rôle inattendu renvoyé par l’API.');
+    }
+    return { ...utilisateur, role };
   },
 
   /** Déconnexion : invalide les cookies httpOnly côté API. */

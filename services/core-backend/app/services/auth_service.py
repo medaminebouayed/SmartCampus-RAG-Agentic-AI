@@ -59,6 +59,7 @@ from app.db.models import (
     RoleEnum,
     Utilisateur,
     Visiteur,
+    utc_now,
 )
 
 
@@ -104,7 +105,7 @@ async def creer_session_visiteur(
 ) -> Tuple[Visiteur, str]:
     """Crée une session visiteuse (V) et son jeton glissant de 30 jours."""
     identifiant = f"sess_{uuid.uuid4()}"
-    visiteur = Visiteur(sessionToken=identifiant, ip_address=ip, dateVisite=datetime.now(timezone.utc))
+    visiteur = Visiteur(sessionToken=identifiant, ip_address=ip, dateVisite=utc_now())
     db.add(visiteur)
     await db.flush()
     jeton = create_visitor_session_token(identifiant)
@@ -127,7 +128,7 @@ async def renouveler_session_visiteur(
     ).scalar_one_or_none()
     if visiteur is None:
         return None
-    visiteur.dateVisite = datetime.now(timezone.utc)
+    visiteur.dateVisite = utc_now()
     jeton = create_visitor_session_token(identifiant)
     poser_cookies(reponse, session_token=jeton)
     return jeton
@@ -142,7 +143,7 @@ async def creer_otp(
         email=email.lower(),
         code_hash=hash_token(code),
         session_token=session_token,
-        expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+        expires_at=utc_now() + timedelta(minutes=10),
     )
     db.add(challenge)
     await db.flush()
@@ -175,7 +176,7 @@ async def verifier_otp(
     ).scalars().first()
     if challenge is None:
         raise OTPInvalidException()
-    if challenge.expires_at < datetime.now(timezone.utc) or challenge.tentatives >= 5:
+    if challenge.expires_at < utc_now() or challenge.tentatives >= 5:
         raise OTPInvalidException()
     if not verify_token_hash(code, challenge.code_hash):
         challenge.tentatives += 1
@@ -214,7 +215,7 @@ async def emettre_jetons(
         utilisateur_id=utilisateur.id,
         token_hash=hash_token(refresh),
         lookup_hash=hashlib.sha256(refresh.encode("utf-8")).hexdigest(),
-        expires_at=datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        expires_at=utc_now() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
     ))
     await db.flush()
     if reponse is not None:
@@ -243,7 +244,7 @@ async def rotated_refresh(
     if (
         enregistrement is None
         or enregistrement.revoked_at is not None
-        or enregistrement.expires_at < datetime.now(timezone.utc)
+        or enregistrement.expires_at < utc_now()
         or not verify_token_hash(jeton, enregistrement.token_hash)
     ):
         raise RefreshTokenInvalidException()
@@ -252,7 +253,7 @@ async def rotated_refresh(
     ).scalar_one_or_none()
     if utilisateur is None or not utilisateur.is_active:
         raise RefreshTokenInvalidException()
-    enregistrement.revoked_at = datetime.now(timezone.utc)
+    enregistrement.revoked_at = utc_now()
     return await emettre_jetons(db, utilisateur, reponse)
 
 
@@ -265,7 +266,7 @@ async def revoquer_refresh(db: AsyncSession, jeton: Optional[str]) -> None:
         await db.execute(select(RefreshToken).where(RefreshToken.lookup_hash == lookup))
     ).scalar_one_or_none()
     if enregistrement is not None:
-        enregistrement.revoked_at = datetime.now(timezone.utc)
+        enregistrement.revoked_at = utc_now()
         await db.flush()
 
 

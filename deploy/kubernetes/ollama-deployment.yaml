@@ -35,6 +35,14 @@ spec:
           env:
             - name: OLLAMA_KEEP_ALIVE
               value: "24h"
+            # Même borne que docker-compose.yml : sur un GPU de 8 Go, plusieurs
+            # slots KV simultanés empêchent bge-m3 et le reranker de cohabiter.
+            - name: OLLAMA_NUM_PARALLEL
+              value: "1"
+            - name: OLLAMA_MAX_LOADED_MODELS
+              value: "1"
+            - name: OLLAMA_CONTEXT_LENGTH
+              value: "4096"
           ports:
             - containerPort: 11434
           resources:

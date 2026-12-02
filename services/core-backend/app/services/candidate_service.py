@@ -24,7 +24,7 @@ from app.core.exceptions import (
     CandidateNotFoundException,
     InvalidStateTransitionException,
 )
-from app.db.models import Candidat, DossierStatus, Utilisateur
+from app.db.models import Candidat, DossierStatus, Utilisateur, utc_now
 
 TRANSITIONS_AUTORISEES: Dict[DossierStatus, set] = {
     DossierStatus.EXPLORATION: {DossierStatus.PROFIL_ENRICHI, DossierStatus.ABANDONNE},
@@ -139,7 +139,7 @@ def enregistrer_consentement(
 ) -> None:
     """Enregistre le consentement explicite (IP + timestamp) sur le dossier."""
     candidat.consent_ip = ip
-    candidat.consent_at = datetime.now(timezone.utc)
+    candidat.consent_at = utc_now()
     candidat.consent_version = version
 
 

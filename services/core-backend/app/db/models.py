@@ -33,8 +33,16 @@ from app.db.base import Base
 
 
 def utc_now() -> datetime:
-    """Retourne l'heure UTC courante pour les colonnes ``default``."""
-    return datetime.now(timezone.utc)
+    """Retourne l'heure UTC **naïve** pour les colonnes ``DateTime``.
+
+    Toutes les colonnes du schéma sont ``TIMESTAMP WITHOUT TIME ZONE`` :
+    fournir un datetime conscient (``tzinfo=UTC``) fait échouer l'INSERT
+    sous PostgreSQL/asyncpg avec « can't subtract offset-naive and
+    offset-aware datetimes ». On stocke donc l'UTC sans fuseau, comme attendu
+    par le schéma ; les conversions en datetime conscient se font à la
+    sérialisation si nécessaire.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 # =============================================================================

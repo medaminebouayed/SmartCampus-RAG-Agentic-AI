@@ -27,6 +27,8 @@ import json
 import logging
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,6 +132,9 @@ class DataPipelineRunner:
         self.structurer = Structurer(backend=structure_backend)
         self.publisher = publisher
         self.summary = PipelineSummary()
+        # Les appels Ollama sont parallélisés : compteurs et fichiers d'audit
+        # doivent rester cohérents entre threads.
+        self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Étape 1 — crawl
@@ -262,17 +267,23 @@ class DataPipelineRunner:
             chunks=[ChunkContract.from_chunker(chunk).model_dump(exclude_none=True) for chunk in chunks],
             graph=structure.graph,
         )
+        structured_contract = structured.to_contract()
+        index_contract = index.to_contract()
 
-        self.summary.chunks += len(chunks)
-        self.summary.entities += len(structure.entities)
-        self.summary.entities_dropped += structure.dropped_count
-        self.summary.entities_low_confidence += structure.low_confidence_count
+        with self._lock:
+            self.summary.chunks += len(chunks)
+            self.summary.entities += len(structure.entities)
+            self.summary.entities_dropped += structure.dropped_count
+            self.summary.entities_low_confidence += structure.low_confidence_count
 
+        # Persistance avant publication : une panne réseau ou d'un service
+        # aval ne doit jamais obliger à restructurer tout le corpus avec Ollama.
+        self._write_payloads(document_id, structured_contract, index_contract)
         self._write_processed_record(
             document_id, source_url, institution, title, sha256,
             len(chunks), len(structure.entities), structure.source,
         )
-        return structured.to_contract(), index.to_contract()
+        return structured_contract, index_contract
 
     def _write_processed_record(
         self,
@@ -298,8 +309,94 @@ class DataPipelineRunner:
             "entities": entity_count,
             "structuring_source": structuring_source,
         }
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        with self._lock:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+    # ------------------------------------------------------------------
+    # Reprise après incident : charges utiles et identifiants publiés
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _safe_document_id(document_id: str) -> str:
+        """Normalise un identifiant pour l'utiliser comme nom de fichier."""
+        return "".join(
+            caractere if caractere.isalnum() or caractere in "-_." else "_"
+            for caractere in str(document_id)
+        )[:120] or "inconnu"
+
+    def _structured_path(self, document_id: str) -> Path:
+        """Chemin de la charge utile structurée persistée d'un document."""
+        return self.output_dir / "payloads" / "structured" / f"{self._safe_document_id(document_id)}.json"
+
+    def _index_path(self, document_id: str) -> Path:
+        """Chemin de la charge utile d'indexation persistée d'un document."""
+        return self.output_dir / "payloads" / "index" / f"{self._safe_document_id(document_id)}.json"
+
+    def _published_path(self) -> Path:
+        """Chemin du journal des documents déjà publiés avec succès."""
+        return self.output_dir / "published_documents.json"
+
+    def _write_json_atomic(self, path: Path, value: Any) -> None:
+        """Écrit un JSON de façon atomique pour survivre à une interruption."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporaire = path.with_suffix(path.suffix + ".tmp")
+        with open(temporaire, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+        temporaire.replace(path)
+
+    def _write_payloads(
+        self, document_id: str, structured: Dict[str, Any], index: Dict[str, Any]
+    ) -> None:
+        """Persiste les deux contrats d'un document avant toute publication."""
+        self._write_json_atomic(self._structured_path(document_id), structured)
+        self._write_json_atomic(self._index_path(document_id), index)
+
+    def _load_payloads(self, document_id: str) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
+        """Recharge les contrats persistés si les deux fichiers sont valides."""
+        structured_path = self._structured_path(document_id)
+        index_path = self._index_path(document_id)
+        if not structured_path.exists() or not index_path.exists():
+            return None
+        try:
+            with open(structured_path, "r", encoding="utf-8") as handle:
+                structured = json.load(handle)
+            with open(index_path, "r", encoding="utf-8") as handle:
+                index = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Charges utiles illisibles pour %s: %s", document_id, exc)
+            return None
+        if not isinstance(structured, dict) or not isinstance(index, dict):
+            logger.warning("Charges utiles invalides pour %s", document_id)
+            return None
+        return structured, index
+
+    def _load_published_ids(self) -> set[str]:
+        """Lit l'ensemble des document_id déjà publiés."""
+        path = self._published_path()
+        if not path.exists():
+            return set()
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                donnees = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Journal de publication illisible: %s", exc)
+            return set()
+        if not isinstance(donnees, list):
+            return set()
+        return {str(identifiant) for identifiant in donnees}
+
+    def _mark_published(self, published_ids: set[str]) -> None:
+        """Met à jour le journal des documents publiés."""
+        self._write_json_atomic(self._published_path(), sorted(published_ids))
+
+    def _count_cached_payloads(
+        self, structured: Dict[str, Any], index: Dict[str, Any]
+    ) -> None:
+        """Comptabilise les charges utiles rechargées sans recalcul LLM."""
+        with self._lock:
+            self.summary.chunks += len(index.get("chunks") or [])
+            self.summary.entities += len(structured.get("entities") or [])
 
     def process_all_files(self) -> List[Dict[str, Any]]:
         """Compatibilité : retourne les chunks JSONL de tous les documents.
@@ -362,25 +459,69 @@ class DataPipelineRunner:
             self.summary.errors.append(str(exc))
             logger.error("Publication impossible: %s", exc)
 
+        published_ids = self._load_published_ids()
+        pending: List[Tuple[Dict[str, Any], str, str]] = []
+        deja_publies = 0
         for record in records:
             file_path = str(record.get("file_path") or "")
-            try:
-                payloads = self._process_record(record)
-                if payloads is None:
-                    continue
-                self.summary.documents_processed += 1
-                if publisher is not None:
+            document_id = str(
+                record.get("document_id")
+                or str(record.get("sha256") or "")[:12]
+                or Path(file_path).stem[:12]
+            )
+            if document_id in published_ids:
+                deja_publies += 1
+                continue
+            pending.append((record, document_id, file_path))
+        logger.info(
+            "Reprise : %d document(s) déjà publié(s), %d restant(s)",
+            deja_publies, len(pending),
+        )
+
+        # La structuration domine le temps d'exécution (appel Ollama par
+        # document). Elle est parallélisée par lots, tandis que la publication
+        # reste séquentielle pour préserver l'atomicité des upserts SQL.
+        batch_size = max(1, self.max_concurrency * 4)
+        for debut in range(0, len(pending), batch_size):
+            lot = pending[debut:debut + batch_size]
+            prets: List[Tuple[Dict[str, Any], str, str, Tuple[Dict[str, Any], Dict[str, Any]]]] = []
+            a_structurer: Dict[Any, Tuple[Dict[str, Any], str, str]] = {}
+            with ThreadPoolExecutor(max_workers=self.max_concurrency) as executor:
+                for record, document_id, file_path in lot:
+                    cached = self._load_payloads(document_id)
+                    if cached is not None:
+                        self._count_cached_payloads(*cached)
+                        logger.info("Reprise des charges utiles persistées : %s", document_id)
+                        prets.append((record, document_id, file_path, cached))
+                        continue
+                    futur = executor.submit(self._process_record, record)
+                    a_structurer[futur] = (record, document_id, file_path)
+                for futur in as_completed(a_structurer):
+                    record, document_id, file_path = a_structurer[futur]
                     try:
-                        publisher.publish_document(*payloads)
-                        self.summary.published_documents += 1
-                    except PublishError as exc:
-                        self.summary.publish_failures += 1
-                        self.summary.errors.append(f"publish {record.get('document_id')}: {exc}")
-                        logger.error("Publication échouée pour %s: %s", file_path, exc)
-            except Exception as exc:
-                self.summary.documents_failed += 1
-                self.summary.errors.append(f"process {file_path}: {exc}")
-                logger.exception("Traitement échoué pour %s: %s", file_path, exc)
+                        payloads = futur.result()
+                    except Exception as exc:
+                        with self._lock:
+                            self.summary.documents_failed += 1
+                            self.summary.errors.append(f"process {file_path}: {exc}")
+                        logger.exception("Traitement échoué pour %s: %s", file_path, exc)
+                        continue
+                    if payloads is not None:
+                        prets.append((record, document_id, file_path, payloads))
+
+            for _record, document_id, file_path, payloads in prets:
+                self.summary.documents_processed += 1
+                if publisher is None:
+                    continue
+                try:
+                    publisher.publish_document(*payloads)
+                    self.summary.published_documents += 1
+                    published_ids.add(document_id)
+                    self._mark_published(published_ids)
+                except PublishError as exc:
+                    self.summary.publish_failures += 1
+                    self.summary.errors.append(f"publish {document_id}: {exc}")
+                    logger.error("Publication échouée pour %s: %s", file_path, exc)
 
         summary = self.summary.as_dict()
         summary["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")

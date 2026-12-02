@@ -32,6 +32,7 @@ from app.db.models import (
     RendezVous,
     Recommandation,
     Utilisateur,
+    utc_now,
 )
 
 
@@ -73,7 +74,7 @@ async def exporter_donnees(db: AsyncSession, candidat: Candidat) -> Dict[str, An
         await db.execute(select(Recommandation).where(Recommandation.candidat_id == candidat.id))
     ).scalars().all()
     return {
-        "export_generated_at": datetime.now(timezone.utc).isoformat(),
+        "export_generated_at": utc_now().isoformat(),
         "candidat": {
             "id": candidat.id,
             "nom": utilisateur.nom,
@@ -128,7 +129,7 @@ async def demander_effacement(
     db: AsyncSession, candidat: Candidat, adresse_ip: Optional[str] = None
 ) -> datetime:
     """Demande l'effacement : conservation légale de 30 jours avant suppression."""
-    maintenant = datetime.now(timezone.utc)
+    maintenant = utc_now()
     candidat.date_effacement = maintenant
     candidat.utilisateur.date_effacement = maintenant
     candidat.utilisateur.is_active = False
@@ -147,7 +148,7 @@ async def demander_effacement(
 
 async def executer_retention(db: AsyncSession) -> Dict[str, int]:
     """Job de rétention : anonymise après 30 jours et supprime les conversations."""
-    limite = datetime.now(timezone.utc) - timedelta(days=settings.RGPD_RETENTION_DAYS)
+    limite = utc_now() - timedelta(days=settings.RGPD_RETENTION_DAYS)
     candidats = (
         await db.execute(
             select(Candidat).where(Candidat.date_effacement.is_not(None), Candidat.date_effacement <= limite)
@@ -166,7 +167,7 @@ async def executer_retention(db: AsyncSession) -> Dict[str, int]:
         candidat.CIN = None
         candidat.passport = None
         candidat.adresse = None
-        candidat.anonymized_at = datetime.now(timezone.utc)
+        candidat.anonymized_at = utc_now()
         candidat.statut_dossier = DossierStatus.ABANDONNE
         conversations = (
             await db.execute(select(Conversation).where(Conversation.candidat_id == candidat.id))

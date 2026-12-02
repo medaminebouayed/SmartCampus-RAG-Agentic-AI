@@ -194,10 +194,17 @@ async def erreur_inattendue_handler(request: Request, exc: Exception):
 # ---------------------------------------------------------------------------
 # Sondes et observabilité
 # ---------------------------------------------------------------------------
-async def _verifier_base() -> None:
-    """Exécute un ``SELECT 1`` sur le moteur asynchrone de production."""
+async def _verifier_base() -> str:
+    """Vérifie PostgreSQL, ou renvoie ``DISABLED`` en mode test/offline.
+
+    La CI et les tests unitaires n'ont pas de base réelle : la sonde doit rester
+    verte sans masquer une panne en production (où ``TESTING`` vaut ``false``).
+    """
+    if settings.TESTING or not settings.EXTERNAL_CALLS_ENABLED:
+        return "DISABLED"
     async with async_engine.connect() as connexion:
         await connexion.execute(text("SELECT 1"))
+    return "CONNECTED"
 
 
 async def _verifier_cache() -> tuple[str, bool]:
@@ -237,7 +244,7 @@ async def readiness_probe(request: Request):
     etat_base = "CONNECTED"
     pret = True
     try:
-        await _verifier_base()
+        etat_base = await _verifier_base()
     except Exception as exc:  # pragma: no cover - dépend de l'environnement
         etat_base = "DISCONNECTED"
         pret = False

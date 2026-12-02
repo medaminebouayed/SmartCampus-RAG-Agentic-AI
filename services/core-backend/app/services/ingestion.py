@@ -17,6 +17,7 @@ déterministe utilisée par le RAG Text-to-SQL : aucun chiffre n'est inventé.
 import hashlib
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -47,6 +48,7 @@ from app.db.models import (
     TypeTarif,
     Universite,
     VersionDocument,
+    utc_now,
 )
 
 SEUIL_CONFIANCE = 0.65
@@ -115,12 +117,52 @@ def _enum_depuis(valeur: Any, enum_classe: Any) -> Optional[Any]:
     return None
 
 
+def _valeur_typée(objet: Any, attribut: str, valeur: Any) -> Any:
+    """Convertit une valeur extraite vers le type de la colonne ORM.
+
+    Les champs numériques du diagramme (durée en années, coefficient, volume
+    horaire, montant) reçoivent parfois une chaîne du LLM. Seules les formes
+    non ambiguës sont converties ; une valeur comme ``"1 mois"`` est ignorée
+    plutôt que d'écrire ``1`` année, ce qui serait une invention.
+    """
+    try:
+        colonne = getattr(type(objet), attribut).property.columns[0]
+        python_type = colonne.type.python_type
+    except (AttributeError, IndexError, TypeError):  # pragma: no cover - garde-fou ORM
+        return valeur
+    if python_type is int:
+        if isinstance(valeur, bool):
+            return None
+        if isinstance(valeur, int):
+            return valeur
+        if isinstance(valeur, float) and valeur.is_integer():
+            return int(valeur)
+        if isinstance(valeur, str):
+            texte = valeur.strip()
+            if re.fullmatch(r"\d+", texte):
+                return int(texte)
+            annees = re.fullmatch(r"(\d+)\s*(ans?|années?)", texte, flags=re.IGNORECASE)
+            if annees:
+                return int(annees.group(1))
+        return None
+    if python_type is float:
+        if isinstance(valeur, bool):
+            return None
+        try:
+            return float(valeur)
+        except (TypeError, ValueError):
+            return None
+    return valeur
+
+
 def _appliquer(objet: Any, donnees: Dict[str, Any], correspondances: Dict[str, str]) -> None:
-    """N'écrit que les champs autorisés et réellement présents dans l'extrait."""
+    """N'écrit que les champs autorisés, présents dans l'extrait et typables."""
     for cle, attribut in correspondances.items():
         if cle not in donnees or donnees[cle] is None:
             continue
-        setattr(objet, attribut, donnees[cle])
+        valeur = _valeur_typée(objet, attribut, donnees[cle])
+        if valeur is not None:
+            setattr(objet, attribut, valeur)
 
 
 async def _trouver_formation(db: AsyncSession, nom: Optional[str]) -> Optional[Formation]:
@@ -481,9 +523,12 @@ async def traiter_upsert(db: AsyncSession, payload: Dict[str, Any]) -> Dict[str,
         try:
             # Chaque gestionnaire détermine lui-même s'il s'agit d'une
             # création ou d'une mise à jour et incrémente le bon compteur.
-            await gestionnaires[type_entite](
-                db, document, titre, entite, filtre, evidence, "updated", compteurs
-            )
+            # Le savepoint isole une entité défectueuse : sans lui, un simple
+            # type invalide rendrait toute la session SQL inutilisable.
+            async with db.begin_nested():
+                await gestionnaires[type_entite](
+                    db, document, titre, entite, filtre, evidence, "updated", compteurs
+                )
         except SmartCampusException as exc:
             erreurs.append(exc.message)
             continue
@@ -501,7 +546,7 @@ async def traiter_upsert(db: AsyncSession, payload: Dict[str, Any]) -> Dict[str,
             dernier_audit_id = dernier
 
     document.status = stautDoc.Termine
-    document.indexed_at = datetime.now(timezone.utc)
+    document.indexed_at = utc_now()
     await db.flush()
     return {
         "document_id": document_id,

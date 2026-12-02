@@ -80,6 +80,14 @@ make ingest                   # crawl réel des 5 sites + structuration + indexa
 
 Pour un pipeline sans écriture en base : `make ingest-dry` (sortie JSONL dans `scraped_data`).
 
+L'ingestion est **reproductible et reprenable** : chaque document est structuré une
+seule fois, puis ses deux contrats sont persistés dans `scraped_data/processed/payloads/`
+avant publication. Après un incident, relancer
+`SKIP_CRAWL=true docker compose up -d ingestion-worker` reprend exactement là où le
+job s'est arrêté, sans recrawler ni rejouer Ollama. La publication parallélise la
+structuration (`OLLAMA_NUM_PARALLEL=5`) mais sérialise les upserts SQL pour préserver
+l'atomicité.
+
 > Le point d'entrée officiel NAU est `https://nau.tn` : `www.nau.tn` présente un
 > certificat avec hostname mismatch. Le crawler utilise donc l'apex canonique et
 > **ne désactive jamais la vérification TLS**. Les domaines `nau.tn` et `www.nau.tn`
@@ -115,6 +123,7 @@ tests/                 tests de contrat et de fumée inter-services
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Docker, Kubernetes, TLS, sauvegardes, secrets |
 | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | État du corpus et domaines officiels autorisés (généré après ingestion) |
 | [`docs/EVALUATION.md`](docs/EVALUATION.md) | protocole et métriques du benchmark RAG/dialectes |
+| [`docs/EVALUATION_RESULTS.md`](docs/EVALUATION_RESULTS.md) | résultats mesurés, environnement GPU et ablations |
 | [`docs/LEARNING_GUIDE.md`](docs/LEARNING_GUIDE.md) | guide d'apprentissage fichier par fichier |
 | [`docs/FILE_MANIFEST.md`](docs/FILE_MANIFEST.md) | description de **chaque fichier** (généré) |
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | exploitation, incident, démo 20 minutes |
@@ -125,6 +134,17 @@ tests/                 tests de contrat et de fumée inter-services
 make test       # pytest des 5 services (sans dépendances externes)
 make verify     # tests + build + démarrage + health
 ```
+
+La CI GitHub Actions (`.github/workflows/ci.yml`) exécute quatre jobs :
+
+1. `static` : validation YAML des 25 manifests et tests de contrat
+   (`python -m pytest tests/contract`).
+2. `services` : tests unitaires des cinq services Python avec `TESTING=true`
+   (aucune base ni GPU requis).
+3. `frontend` : `npm ci` + `next build`.
+4. `docker` : `docker compose config` puis build des images sans CUDA
+   (`core-backend`, `ai-agent`, `notification`, `ingestion`, `frontend`) ; les
+   images CUDA ne sont pas construites sur un runner sans GPU.
 
 Les tests d'inférence utilisent Ollama `qwen2.5:7b-instruct` en local. **Aucun
 fine-tuning** n'est réalisé : le dossier `ml-fine-tuning/` est conservé comme matériel
