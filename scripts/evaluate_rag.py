@@ -75,6 +75,33 @@ def pourcentage(numerateur: int, denominateur: int) -> str:
     return f"{(100.0 * numerateur / denominateur) if denominateur else 0:.1f}%"
 
 
+# Marqueurs d'abstention acceptés pour un cas hors corpus. Une réponse qui les
+# contient ne présente aucun fait comme vérifié.
+_MARQUEURS_ABSTENTION = (
+    "introuvable",
+    "pas disponible",
+    "non disponible",
+    "aucune information",
+    "je ne trouve",
+    "n'ai pas trouvé",
+    "pas trouvé",
+)
+
+
+def est_refus_explicite(answer: str, invention_ok: bool | None) -> bool:
+    """Vrai si la réponse s'abstient explicitement et n'invente rien.
+
+    Utilisé par le benchmark et par ``scripts/aggregate_eval.py`` pour
+    recalculer la métrique sur des blocs plus anciens qui ne stockaient pas
+    encore le champ ``refus_explicite_ok``.
+    """
+    texte = str(answer or "").lower()
+    return bool(
+        any(marqueur in texte for marqueur in _MARQUEURS_ABSTENTION)
+        and invention_ok is not False
+    )
+
+
 def analyser_cas(
     cas: dict[str, Any], base_url: str, ablate: str | None, timeout: int
 ) -> dict[str, Any]:
@@ -96,6 +123,7 @@ def analyser_cas(
         # figure dans la réponse. Champ additif : les anciens JSONL sans ce
         # champ restent agrégeables.
         "invention_ok": None,
+        "refus_explicite_ok": None,
         "answer": "",
         "attend_refus": bool(cas.get("expect_refusal", False)),
     }
@@ -122,6 +150,17 @@ def analyser_cas(
     )
     # Extrait conservé pour l'audit de la soutenance (réponses publiques).
     diagnostic["answer"] = reponse_texte[:600]
+
+    # Refus explicite : sur un cas hors corpus, la réponse doit s'abstenir
+    # (« introuvable », « non disponible »...) sans affirmer de fait interdit.
+    # Distinct du refus strict (`not sources`) : une réponse peut citer des
+    # sources puis conclure à l'absence d'information. On mesure les deux.
+    if cas.get("expect_refusal", False):
+        diagnostic["refus_explicite_ok"] = est_refus_explicite(
+            reponse_texte, diagnostic["invention_ok"]
+        )
+    else:
+        diagnostic["refus_explicite_ok"] = None
 
     if cas.get("expect_refusal", False):
         diagnostic["refus_ok"] = not sources and (

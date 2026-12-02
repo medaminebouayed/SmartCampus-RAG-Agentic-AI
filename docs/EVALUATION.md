@@ -71,7 +71,9 @@ python scripts/aggregate_eval.py <dossier_jsonl> <resume.json>
 Le script vérifie aussi que les chaînes de `answer_must_not_include` (valeur
 inventée, secret) n'apparaissent pas dans la réponse ; la couverture est
 indiquée séparément car les blocs produits avant l'ajout de ce contrôle ne
-contiennent pas le champ.
+contiennent pas le champ. Il imprime enfin une ventilation par langue
+(français / derja / arabizi) et la matrice de confusion du routeur : ces deux
+vues rendent explicites les écarts de parité multilingue au lieu de les moyenner.
 
 ## 3. Métriques
 

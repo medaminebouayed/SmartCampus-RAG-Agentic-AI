@@ -15,6 +15,7 @@ from app.api.v1 import (
     documents,
     emails,
     formations,
+    formations_admin,
     internal,
     notifications,
     preinscriptions,
@@ -28,6 +29,7 @@ api_router = APIRouter()
 api_router.include_router(internal.router)
 api_router.include_router(auth.router)
 api_router.include_router(formations.router)
+api_router.include_router(formations_admin.router)
 api_router.include_router(preinscriptions.router)
 api_router.include_router(candidates.router)
 api_router.include_router(conversations.router)

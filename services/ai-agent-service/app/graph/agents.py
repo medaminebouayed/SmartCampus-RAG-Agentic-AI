@@ -255,6 +255,53 @@ async def profile_extractor_node(state: AgentState) -> dict[str, Any]:
     return {"candidate_profile": merged}
 
 
+async def profile_persistence_node(state: AgentState) -> dict[str, Any]:
+    """Persiste le profil candidat dans la base via core-backend (rôle C uniquement)."""
+    actor = state.get("actor") or {}
+    if actor.get("role") != "C":
+        return {}  # Seuls les candidats authentifiés peuvent persister leur profil
+    
+    profile = state.get("candidate_profile") or {}
+    # Ne persister que si on a au moins un champ significatif
+    significant_fields = ["bac_type", "interests", "career_goal", "diplome_souhaite", "niveau", "cours"]
+    if not any(profile.get(f) for f in significant_fields):
+        return {}
+    
+    # Préparer les arguments pour l'outil update_profile
+    args = {}
+    mapping = {
+        "bac_type": "dernierDiplomeObtenu",
+        "interests": "interets",
+        "career_goal": "objectif_professionnel",
+        "diplome_souhaite": "diplomeSouhaite",
+        "niveau": "niveau",
+        "cours": "cours",
+        "specialites": "specialites",
+        "matieres_preferees": "matieres_preferees",
+        "source_connaissance": "sourceConnaissanceUniversite",
+        "contraintes": "contraintes",
+    }
+    for src_key, dst_key in mapping.items():
+        val = profile.get(src_key)
+        if val is not None and val != [] and val != "":
+            args[dst_key] = val
+    
+    if not args:
+        return {}
+    
+    try:
+        result = await call_core_tool("update_profile", args, actor)
+        if result.get("ok"):
+            logger.info("Profil candidat persisté pour user_id=%s", actor.get("user_id"))
+            return {"memory": {**(state.get("memory") or {}), "profile_persisted": True}}
+        else:
+            logger.warning("Échec persistance profil: %s", result.get("error"))
+    except Exception as exc:
+        logger.warning("Erreur appel update_profile: %s", exc)
+    
+    return {}
+
+
 async def intent_router_node(state: AgentState) -> dict[str, Any]:
     """Route l'intention principale et décide du prochain nœud."""
     intent, conf = _classify_intent(_last_user_message(state), state.get("candidate_profile") or {})

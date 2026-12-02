@@ -29,6 +29,7 @@ from app.core.exceptions import (
     DuplicateDocumentException,
     SmartCampusException,
 )
+from app.core.http_client import post_json
 from app.core.logging import journaliser
 from app.db.models import (
     AuditLog,
@@ -627,3 +628,112 @@ async def enregistrer_audit_interne(
     db.add(audit)
     await db.flush()
     return audit.id
+
+
+async def _document_refs_from_audit(db: AsyncSession, document_ref: str) -> Dict[str, List[int]]:
+    """
+    Récupère les identifiants d'entités créées/modifiées depuis un document_ref donné.
+    Analyse les AuditLog d'ingestion pour tracer la provenance.
+    """
+    audits = (
+        await db.execute(
+            select(AuditLog)
+            .where(
+                AuditLog.action.like("ingestion_%"),
+                AuditLog.detail.isnot(None),
+            )
+        )
+    ).scalars().all()
+    
+    refs: Dict[str, List[int]] = {
+        "formation": [], "tarif": [], "specialite": [],
+        "programme": [], "matiere": [], "equivalence": [], "faq": []
+    }
+    
+    for audit in audits:
+        if not isinstance(audit.detail, dict):
+            continue
+        if audit.detail.get("document_ref") != document_ref:
+            continue
+        cible_type = audit.cible_type
+        if cible_type in refs:
+            try:
+                refs[cible_type].append(int(audit.cible_id))
+            except (TypeError, ValueError):
+                pass
+    
+    # Dédupliquer
+    for k in refs:
+        refs[k] = list(set(refs[k]))
+    
+    return refs
+
+
+async def nettoyer_entites_document(
+    db: AsyncSession, document_ref: str, *, supprimer_si_orphelin: bool = False
+) -> Dict[str, Any]:
+    """
+    Identifie les entités structurées liées à un document_ref.
+    
+    Si `supprimer_si_orphelin=True`, supprime les entités qui n'ont plus
+    aucune autre source (basé sur les AuditLog).
+    
+    Retourne un rapport des entités concernées.
+    """
+    refs = await _document_refs_from_audit(db, document_ref)
+    rapport = {"document_ref": document_ref, "entities": {}, "deleted": {}, "orphaned": {}}
+    
+    # Compter les sources par entité (combien de documents différents les ont créées)
+    all_audits = (
+        await db.execute(
+            select(AuditLog)
+            .where(
+                AuditLog.action.like("ingestion_%"),
+                AuditLog.detail.isnot(None),
+            )
+        )
+    ).scalars().all()
+    
+    source_counts: Dict[str, Dict[int, int]] = {k: {} for k in refs}
+    for audit in all_audits:
+        if not isinstance(audit.detail, dict):
+            continue
+        cible_type = audit.cible_type
+        if cible_type not in source_counts:
+            continue
+        try:
+            cible_id = int(audit.cible_id)
+        except (TypeError, ValueError):
+            continue
+        source_counts[cible_type][cible_id] = source_counts[cible_type].get(cible_id, 0) + 1
+    
+    for entity_type, ids in refs.items():
+        if not ids:
+            continue
+        model_map = {
+            "formation": Formation, "tarif": Tarif, "specialite": Specialite,
+            "programme": ProgrammeEtude, "matiere": Matiere,
+            "equivalence": Equivalence, "faq": FAQ,
+        }
+        model = model_map[entity_type]
+        rapport["entities"][entity_type] = ids
+        orphelins = []
+        for eid in ids:
+            count = source_counts[entity_type].get(eid, 0)
+            if count <= 1:  # Ce document était la seule source
+                orphelins.append(eid)
+        rapport["orphaned"][entity_type] = orphelins
+        
+        if supprimer_si_orphelin and orphelins:
+            deleted = 0
+            for eid in orphelins:
+                entity = await db.get(model, eid)
+                if entity:
+                    await db.delete(entity)
+                    deleted += 1
+            if deleted:
+                await db.commit()
+            rapport["deleted"][entity_type] = deleted
+    
+    journaliser(logging.INFO, "entites_document_analyse", **rapport)
+    return rapport

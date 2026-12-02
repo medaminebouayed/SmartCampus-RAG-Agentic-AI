@@ -6,10 +6,11 @@
 > indexés, avec citation de la source (URL + page) ; aucune donnée d'admission n'est
 > inventée.
 >
-> **État actuel : le corpus n'est pas encore ingéré** (`data/scraped/manifest.jsonl`
-> absent, voir [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md)). Les réponses sourcées
-> ne sont disponibles qu'après exécution de `make ingest` (crawl, structuration avec
-> preuve, indexation Qdrant/Neo4j et upsert des entités dans le core-backend).
+> **État vérifié le 2026-12-02** : le corpus officiel est ingéré et indexé
+> (PostgreSQL 1 116 documents, Qdrant 18 687 points, Neo4j 125 formations —
+> détail et limites dans [`docs/EVALUATION_RESULTS.md`](docs/EVALUATION_RESULTS.md)).
+> Le benchmark RAG complet et ses ablations sont suivis dans le même document ;
+> les chiffres ne sont publiés qu'après exécution réelle, jamais extrapolés.
 
 ## 1. Ce que le système fait
 
@@ -21,7 +22,7 @@
 | 4. Préinscription | Après OTP + consentement RGPD, le dossier est créé et passe par un automaton d'états strict. |
 | 5. QCM adaptatif | Des questions ciblées sont générées ; les bonnes réponses sont masquées au candidat. |
 | 6. Entretien | Affectation hybride (proposition LangGraph + validation du Responsable), créneaux, rappels. |
-| 7. Décision | Le résultat d'entretien est saisi par l'enseignant； si « admis », le visiteur est converti en candidat de façon atomique. |
+| 7. Décision | Le résultat d'entretien est saisi par l'enseignant ; si « admis », le visiteur est converti en candidat de façon atomique. |
 
 ### Acteurs — **3 acteurs + visiteur**, conformément au diagramme de classes
 

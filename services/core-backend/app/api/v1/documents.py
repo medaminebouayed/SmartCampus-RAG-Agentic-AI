@@ -34,6 +34,7 @@ from app.db.models import (
 )
 from app.schemas.document import DocumentResponse
 from app.services.security_scan import scan_antivirus, verifier_document
+from app.services.ingestion import nettoyer_entites_document
 from app.services.storage import delete_object, get_object, put_object, uri_vers_cle
 
 router = APIRouter(prefix="/documents", tags=["Documents, Corpus RAG & Recherche"])
@@ -217,9 +218,18 @@ async def delete_document(
             settings.MINIO_BUCKET_DOCUMENTS,
             uri_vers_cle(version.cheminFichier, settings.MINIO_BUCKET_DOCUMENTS),
         )
+    
+    # Nettoyer les entités structurées créées uniquement par ce document
+    rapport = await nettoyer_entites_document(db, doc.document_ref or doc.hash_sha256, supprimer_si_orphelin=True)
+    
     await db.delete(doc)
     await db.commit()
-    return {"status": "success", "message": f"Document {doc_id} et index supprimés"}
+    return {
+        "status": "success",
+        "message": f"Document {doc_id} et index supprimés",
+        "entites_nettoyees": rapport.get("deleted", {}),
+        "entites_orphelines_conservees": rapport.get("orphaned", {}),
+    }
 
 
 @router.post("/{doc_id}/reindex", summary="Réindexer un document depuis MinIO (Responsable)")

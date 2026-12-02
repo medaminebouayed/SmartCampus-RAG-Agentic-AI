@@ -34,6 +34,7 @@ from app.graph.agents import (
     orientation_node,
     preregistration_node,
     profile_extractor_node,
+    profile_persistence_node,
     qcm_node,
     rag_retrieve_node,
     response_generator_node,
@@ -163,6 +164,7 @@ def build_smartcampus_graph(checkpointer: Any | None = None):
     # Nœuds principaux
     workflow.add_node("detect_language", detect_language_node)
     workflow.add_node("profile_extractor", profile_extractor_node)
+    workflow.add_node("profile_persistence", profile_persistence_node)
     workflow.add_node("intent_router", intent_router_node)
     workflow.add_node("await_human_approval", await_human_approval_node)
 
@@ -183,7 +185,8 @@ def build_smartcampus_graph(checkpointer: Any | None = None):
     # Entrée
     workflow.set_entry_point("detect_language")
     workflow.add_edge("detect_language", "profile_extractor")
-    workflow.add_edge("profile_extractor", "intent_router")
+    workflow.add_edge("profile_extractor", "profile_persistence")
+    workflow.add_edge("profile_persistence", "intent_router")
 
     # Routage conditionnel après intention
     workflow.add_conditional_edges(

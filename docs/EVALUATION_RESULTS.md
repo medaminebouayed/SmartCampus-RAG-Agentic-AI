@@ -97,33 +97,48 @@ par `services/rag-service/tests/test_graph_rag_cypher.py`.
 
 ## 4. Résultats
 
-> **Statut : évaluation incomplète.** La passe complète n'a pas abouti. Les
-> conteneurs `ollama` et `rag-service` se sont arrêtés pendant la première
-> ablation (`exit 137`, sans `OOMKilled` cgroup), puis un redémarrage du serveur
-> a supprimé la pile. Les chiffres ci-dessous proviennent uniquement des
-> diagnostics JSONL réellement produits ; aucune valeur n'est extrapolée.
+> **Statut : passe baseline complète, ablations en cours.** Les chiffres de la
+> passe complète portent sur les **60/60 cas sans aucune erreur de transport**.
+> Les trois passes d'ablation sont exécutées à la suite sur la même pile ; leurs
+> tableaux sont remplis au fur et à mesure, jamais extrapolés. Les anciennes
+> mesures de la passe interrompue (`exit 137`) ne sont pas reportées.
 
 | Passe | Réponses exploitables | Erreurs de transport | Statut |
 |---|---:|---:|---|
-| Configuration complète | 53 / 60 | 7 | partiel, non recompté comme passe finale |
-| Sans reranker | 10 / 60 | 50 | interrompu (service indisponible dès le 2e bloc) |
-| Sans Self-RAG | 0 / 60 | 60 | non exécuté (serveur redémarré) |
-| Sans reranker ni Self-RAG | 0 / 60 | 60 | non exécuté (serveur redémarré) |
+| Configuration complète | 60 / 60 | 0 | **terminée** |
+| Sans reranker | — | — | en cours |
+| Sans Self-RAG | — | — | non démarrée |
+| Sans reranker ni Self-RAG | — | — | non démarrée |
 
-La métrique d'ablation n'est donc validée que sur les 10 réponses de la
-deuxième passe (`10/60` assertions `branches.ablation` conformes). Les tableaux
-ci-dessous restent à compléter après une réexécution complète sur une pile
-stable.
+Sur la passe complète, la vérification des chaînes interdites
+(`answer_must_not_include`) couvre **30/60** cas : les blocs 0–20 ont été
+produits avant l'ajout de ce contrôle au script. Elle est donc reportée comme
+partielle, pas comme un 100 % sur 60 cas.
 
 ### 4.1 Configuration complète
 
 | Métrique | Résultat |
 |---|---:|
-| Intent accuracy | — |
-| Grounded rate | — |
-| Refus hors corpus | — |
-| Domain recall | — |
-| Latence p50 / p95 | — |
+| Intent accuracy | 56,7 % (34/60) |
+| Grounded rate | 26,0 % (13/50 cas avec source attendue) |
+| Refus strict (aucune source citée) | 50,0 % (5/10 refus attendus) |
+| Refus explicite (texte d'abstention, aucun fait interdit) | 88,9 % (8/9 cas audités) |
+| Domain recall | 72,0 % (36/50 cas avec domaine attendu) |
+| Latence p50 / p95 | 24 065 / 43 882 ms |
+| Erreurs de transport | 0 / 60 |
+| Chaînes interdites absentes | 100 % sur 30/60 cas vérifiés |
+
+Deux mesures de refus sont publiées parce qu'elles ne répondent pas à la même
+question. Le **refus strict** exige qu'aucune source ne soit citée ; il pénalise
+les réponses qui affichent des extraits puis concluent « information
+introuvable ». Le **refus explicite** vérifie que la réponse s'abstient sans
+affirmer de fait interdit ; c'est la métrique qui correspond à la cible
+« 0 affirmation inventée ». Les deux sont conservées, aucune n'est présentée
+comme un sans-faute.
+
+Lecture honnête : le routage est meilleur que le hasard mais reste sous la cible
+de 90 % ; la groundedness (26 %) est **insuffisante** pour une revendication de
+production. Les causes observées sont détaillées en §5.
 
 ### 4.2 Ablation — sans reranker
 
@@ -163,11 +178,58 @@ stable.
   est utilisée et la vérification TLS n'est jamais désactivée.
 - Quelques PDF ISB échouent définitivement au téléchargement ; ils sont
   journalisés comme erreurs sources et ne produisent aucune citation inventée.
-- Les relations du graphe restent dépendantes de la qualité de l'extraction LLM :
-  les entités de faible confiance sont rejetées plutôt qu'écrites. Sur le corpus
-  final, 400 des 1 113 charges utiles structurées contiennent au moins une
-  entité (643 `formation`, 9 `specialite`, 1 `tarif`) ; seules 10 entités non
-  formation portent un `formation_nom` réellement ancré dans leur preuve, d'où
-  une seule relation `A_TARIF` dans Neo4j. Aucune relation n'est fabriquée pour
-  combler ce vide : cela violerait la règle d'ancrage et interdirait toute
+- Les relations du graphe restent dépendantes de la qualité de l'extraction LLM.
+  Vérifié le 2026-12-02 : Neo4j contient 125 nœuds `Formation`, 3 `Specialite`,
+  1 `Tarif` et **une seule** relation `A_TARIF`. Ces 125 nœuds ne correspondent
+  qu'à 36 noms distincts (par exemple 19 « Licence » ISB, 15 « Master » ISB) :
+  l'identifiant inclut un suffixe dérivé du document, donc le même intitulé est
+  créé plusieurs fois. Une déduplication par `(université, nom normalisé)` reste
+  à faire ; elle n'est pas simulée ici. Aucune relation n'est fabriquée pour
+  combler les trous : cela violerait la règle d'ancrage et interdirait toute
   citation vérifiable.
+- PostgreSQL et Neo4j ne portent pas le même grain : 34 lignes `formations`
+  (entités métier consolidées) contre 125 nœuds `Formation` (entités de graphe
+  par document). Cet écart est assumé et documenté, pas présenté comme une
+  correspondance exacte.
+
+### 5.1 Lecture des métriques (passe complète, 60 cas)
+
+**Routage.** Le routeur est déterministe (`services/rag-service/app/rag/router.py`) :
+il combine des motifs français et arabizi. La matrice de confusion montre que
+l'essentiel de l'erreur vient de `COMPLEX_MULTI_HOP`, reconnu 1 fois sur 11 et
+envoyé vers `STRUCTURED_SQL` (5 cas) ou `GRAPH_RAG` (4 cas). À l'inverse,
+`STRUCTURED_SQL` est bien reconnu (13/15). Deux causes distinctes expliquent
+plusieurs erreurs. D'abord, la route est choisie par **ordre de priorité**
+(multi-sauts > SQL > graphe > hybride) et non par score maximal : un signal
+faible de graphe l'emporte sur un score hybride plus élevé (q010, q045, q048).
+Ensuite, le mot arabizi `b9adeh` est normalisé en `combien`, ce qui déclenche
+SQL même quand la question ne porte pas sur un prix (q050, q055). Corriger cela
+demanderait de changer la politique de routage et de rejouer le benchmark : ce
+n'est pas revendiqué ici, et le score de 56,7 % est publié tel quel.
+
+**Parité multilingue.** La ventilation par langue (produite par
+`scripts/aggregate_eval.py`) est nettement défavorable aux variantes tunisiennes :
+
+| Langue | Cas | Intent | Grounded | Refus strict |
+|---|---:|---:|---:|---:|
+| Français | 47 | 61,7 % (29/47) | 30,0 % (12/40) | 57,1 % (4/7) |
+| Derja (tn) | 8 | 62,5 % (5/8) | 0,0 % (0/6) | 50,0 % (1/2) |
+| Arabizi | 5 | 0,0 % (0/5) | 25,0 % (1/4) | 0,0 % (0/2) |
+
+Les échantillons tn/arabizi sont petits (13 cas) : les pourcentages sont
+indicatifs, mais l'écart de groundedness (0 % en derja) est réel et interdit de
+présenter la parité multilingue comme acquise.
+
+**Groundedness stricte.** `grounded=false` ne signifie pas « réponse sans
+source » : le Self-RAG est en tout-ou-rien (`self_rag.py`), une seule phrase non
+soutenue suffit à invalider la réponse, même si le reste est correctement cité.
+Plusieurs réponses notées non sourcées contiennent ainsi du contenu officiel
+(q032, q033, q035). Cette sévérité explique une partie du 26 %, sans l'excuser :
+la cible de production reste 95 %.
+
+**Refus.** Les cinq échecs du refus strict se répartissent en trois cas qui
+affichent « information introuvable » tout en listant des extraits (q052, q055,
+q059), un cas sans réponse textuelle auditable (q015) et une vraie réponse
+substantielle sur une question hors corpus (q058). C'est ce dernier que la
+métrique « refus explicite » isole ; elle atteint 88,9 % (8/9 audités), pas
+100 %.

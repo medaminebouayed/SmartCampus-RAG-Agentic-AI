@@ -89,9 +89,10 @@ La recherche est **interne** :
 - `POST http://rag-service:8002/rag/retrieve` — recherche seule ;
 - `POST http://ai-agent-service:8001/rag/search` — proxy interne rétrocompatible.
 
-Ces routes ne sont pas publiques. Le corpus n'est pas encore ingéré
-(voir [`DATA_SOURCES.md`](DATA_SOURCES.md)) : les réponses sourcées ne sont
-disponibles qu'après ingestion officielle.
+Ces routes ne sont pas publiques. L'état du corpus et ses limites sont décrits
+dans [`DATA_SOURCES.md`](DATA_SOURCES.md) et
+[`EVALUATION_RESULTS.md`](EVALUATION_RESULTS.md) ; les réponses sourcées
+proviennent uniquement des documents officiels indexés.
 
 ### 2.5 Catalogue, préinscriptions, recommandations, QCM, RDV, notifications
 
