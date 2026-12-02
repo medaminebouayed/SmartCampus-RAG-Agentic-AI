@@ -25,7 +25,7 @@ jobs:
       - name: Installer les dépendances de validation
         run: python -m pip install -q pyyaml pytest
       - name: Validation YAML
-        run: python -c "import yaml,glob; [list(yaml.safe_load_all(open(f,encoding='utf-8'))) for f in glob.glob('deploy/kubernetes/*.yaml')+['docker-compose.yml','docker-compose.override.yml']];print('YAML OK')"
+        run: python -c "import yaml,glob; [list(yaml.safe_load_all(open(f,encoding='utf-8'))) for f in glob.glob('deploy/kubernetes/*.yaml')+['docker-compose.yml','docker-compose.override.yml.example']];print('YAML OK')"
       - name: Contrats inter-services
         run: python -m pytest -q tests/contract
 

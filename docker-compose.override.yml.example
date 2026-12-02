@@ -1,0 +1,80 @@
+# ==============================================================================
+# Development overrides example — exposition locale des ports de debug.
+# Copiez ce fichier vers docker-compose.override.yml pour activer les overrides.
+# NE PAS inclure docker-compose.override.yml en production : `docker compose -f docker-compose.yml up`.
+# Next.js écoute sur 3000, les API FastAPI sur 8000/8001/8002/8003.
+# Les ports sont liés à 127.0.0.1 : jamais d'exposition réseau des infras sur 0.0.0.0.
+# ==============================================================================
+
+services:
+  frontend:
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  core-backend:
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  ai-agent-service:
+    ports:
+      - "127.0.0.1:8001:8001"
+
+  rag-service:
+    ports:
+      - "127.0.0.1:8002:8002"
+
+  notification-service:
+    ports:
+      - "127.0.0.1:8003:8003"
+    # Development uniquement : SMTP réel local (MailHog), pas de faux envoi.
+    # En production (sans override), fournir de vraies identifiants SMTP dans .env.
+    environment:
+      SMTP_HOST: mailhog
+      SMTP_PORT: 1025
+      SMTP_USER: dev
+      SMTP_PASSWORD: dev
+      SMTP_TLS: "false"
+      SMTP_SSL: "false"
+    depends_on:
+      mailhog:
+        condition: service_started
+
+  mailhog:
+    image: mailhog/mailhog@sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea
+    container_name: smartcampus-mailhog
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8025:8025"
+    # Docker ne publie pas de port depuis un réseau `internal: true` : il faut
+    # au moins un réseau non interne pour l'interface de debug locale.
+    networks:
+      - backend_internal_net
+      - egress_net
+
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  minio:
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+
+  qdrant:
+    ports:
+      - "127.0.0.1:6333:6333"
+
+  neo4j:
+    ports:
+      - "127.0.0.1:7474:7474" # Browser UI
+      - "127.0.0.1:7687:7687" # Bolt
+
+  ollama:
+    ports:
+      - "127.0.0.1:11434:11434"
